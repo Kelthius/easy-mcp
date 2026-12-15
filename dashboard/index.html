@@ -4,9 +4,6 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Easy MCP</title>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Cinzel+Decorative:wght@700;900&family=Cinzel:wght@600;700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <meta name="easy-mcp-admin" content="__EASY_MCP_ADMIN__">
 <link rel="stylesheet" href="/dashboard/style.css">
 </head>
@@ -524,9 +521,69 @@
   </div>
 
   <div class="sec-section">
+    <div class="sec-title">
+      <span>Hardening Controls</span>
+      <span class="mono muted" id="projectIgnoreStatus" style="font-size:11px;">.easy-mcpignore: off</span>
+    </div>
+    <div class="key-form" style="gap:10px;">
+      <label class="check-pill" style="color:var(--text);font-size:12px;">
+        <input type="checkbox" id="confirmWritesToggle" onchange="saveSetting('confirmWrites', this.checked)">
+        <span>Confirm writes, shell &amp; web fetch in dashboard (prompt-injection guard)</span>
+      </label>
+      <label class="check-pill" style="color:var(--text);font-size:12px;">
+        <input type="checkbox" id="auditLogToggle" onchange="saveSetting('auditLogEnabled', this.checked)">
+        <span>Write redacted JSONL audit log (<code>~/.easy-mcp/audit.jsonl</code>)</span>
+      </label>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;font-size:12px;">
+        <label for="tunnelIdleSelect" style="color:var(--text);">Tunnel idle auto-stop</label>
+        <select class="input-text" id="tunnelIdleSelect" style="width:auto;padding:5px 10px;font-size:12px;" onchange="saveSetting('tunnelIdleMinutes', Number(this.value))">
+          <option value="0">Off</option>
+          <option value="30">30 min</option>
+          <option value="60">60 min</option>
+          <option value="120">2 hours</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  <div class="sec-section">
+    <div class="sec-title">
+      <span>Scoped Ephemeral Tokens</span>
+      <span class="mono muted" id="ephemeralTokensMeta" style="font-size:11px;">0 active</span>
+    </div>
+    <p class="muted" style="font-size:11.5px;line-height:1.45;margin-bottom:8px;">
+      Mint a short-lived, scoped token (stored hashed in RAM only) instead of sharing your permanent master token.
+    </p>
+    <div class="key-form" style="gap:8px;margin-bottom:10px;">
+      <input type="text" class="input-text" id="ephLabelInput" maxlength="60" placeholder="Label (e.g. Gemini Web Review)">
+      <div style="display:flex;gap:8px;flex-wrap:wrap;">
+        <select class="input-text" id="ephScopeSelect" style="flex:1;min-width:120px;padding:6px 10px;font-size:12px;">
+          <option value="mcp:read">Read Only (mcp:read)</option>
+          <option value="mcp:write">Read + Write (mcp:write)</option>
+          <option value="mcp">Full Access (mcp)</option>
+        </select>
+        <select class="input-text" id="ephTtlSelect" style="width:110px;padding:6px 10px;font-size:12px;">
+          <option value="15">15 min</option>
+          <option value="60" selected>1 hour</option>
+          <option value="240">4 hours</option>
+          <option value="1440">24 hours</option>
+        </select>
+        <button class="btn btn-primary" type="button" style="padding:7px 14px;font-size:12px;" onclick="mintEphemeralToken(this)">Mint Token</button>
+      </div>
+      <div id="ephNewTokenBox" style="display:none;gap:6px;align-items:center;">
+        <input type="text" class="input-text mono" id="ephNewTokenValue" readonly style="font-size:11px;">
+        <button class="btn" type="button" style="padding:6px 10px;font-size:11px;" onclick="copyEl('ephNewTokenValue', this)">Copy</button>
+      </div>
+      <div id="ephFormMsg" style="font-size:11.5px;"></div>
+    </div>
+    <div id="ephemeralTokensList"></div>
+  </div>
+
+  <div class="sec-section">
     <div class="sec-title"><span>Token Lifetimes</span></div>
     <div class="lifetime-list">
       <div class="lifetime-row"><strong>Master Token</strong><span>Persistent until rotated / switched</span></div>
+      <div class="lifetime-row"><strong>Ephemeral Scoped Token</strong><span>RAM-only SHA-256 hash; expires on TTL</span></div>
       <div class="lifetime-row"><strong>OAuth Access Token</strong><span>Expires in 24 hours (auto-renewed)</span></div>
       <div class="lifetime-row"><strong>OAuth Refresh Token</strong><span>Persists until revoked</span></div>
       <div class="lifetime-row"><strong>SSE Session Token</strong><span>Ephemeral per stream (RAM only)</span></div>
@@ -703,6 +760,24 @@
     <div style="display:flex;gap:10px;">
       <button type="button" class="btn" id="oauthPopNo" style="flex:1;" onclick="decideOAuth('deny', this)">No — Deny</button>
       <button type="button" class="btn btn-primary" id="oauthPopYes" style="flex:1;" onclick="decideOAuth('approve', this)">Yes — Approve Access</button>
+    </div>
+  </div>
+</div>
+
+<div id="toolApprovalOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:1200;align-items:center;justify-content:center;padding:16px;">
+  <div class="modal-card">
+    <h2>Confirm Sensitive Tool Call?</h2>
+    <p>An AI client requested a write, command, or external fetch while <strong>Interactive Confirmation</strong> is ON:</p>
+    <div style="background:var(--input-bg);border:1px solid var(--border);border-radius:9px;padding:10px 12px;font-size:12px;margin-bottom:10px;word-break:break-all;">
+      <div><strong>Tool:</strong> <code id="toolPopName">—</code> <span class="muted" id="toolPopSource"></span></div>
+      <div style="margin-top:4px;"><strong>Summary:</strong> <span id="toolPopSummary">—</span></div>
+      <div style="margin-top:6px;"><strong>Arguments:</strong></div>
+      <pre id="toolPopArgs" class="mono" style="margin:4px 0 0;max-height:160px;overflow:auto;white-space:pre-wrap;font-size:11px;color:var(--muted);"></pre>
+    </div>
+    <div id="toolPopTimer" class="mono muted" style="font-size:11px;margin-bottom:12px;"></div>
+    <div style="display:flex;gap:10px;">
+      <button type="button" class="btn" id="toolPopNo" style="flex:1;" onclick="decideToolApproval('deny', this)">Deny</button>
+      <button type="button" class="btn btn-primary" id="toolPopYes" style="flex:1;" onclick="decideToolApproval('approve', this)">Approve Once</button>
     </div>
   </div>
 </div>

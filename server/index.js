@@ -55,6 +55,7 @@ const {
   HttpError,
   ScopeError,
   safeEqual,
+  tightenWin32Acl,
   realpathOrAncestor,
   createPathGuard,
   getClientRateKey,
@@ -70,6 +71,13 @@ const { createTunnelManager } = require('./tunnel');
 const { pickFolderNative, pickFileNative } = require('./folder-picker');
 const { createOAuthManager, scopeAllowsRead } = require('./oauth');
 const { createProfileManager } = require('./profiles');
+const {
+  createEphemeralTokenStore,
+  createAuditLogger,
+  requiresApprovalForCall,
+  createApprovalGate,
+  createTunnelIdleWatchdog
+} = require('./hardening');
 const {
   READ_ONLY_TOOLS,
   TOOL_CATEGORIES,
@@ -204,7 +212,7 @@ console.error = (...parts) => { origConsoleError(...parts); pushServerLog('error
 // Config, CLI flags, keystore & runtime settings
 // ---------------------------------------------------------------------------
 const args = process.argv.slice(2);
-const VALUE_FLAGS = new Set(['--port', '--token']);
+const VALUE_FLAGS = new Set(['--port', '--token', '--tunnel-idle-minutes']);
 function argValue(name, fallback) {
   const i = args.indexOf(name);
   if (i >= 0 && i + 1 < args.length && !args[i + 1].startsWith('--')) return args[i + 1];
@@ -247,8 +255,11 @@ function saveConfig(patch) {
   const tmp = `${configFile}.tmp.${process.pid}.${Date.now()}`;
   try {
     fs.mkdirSync(easyMcpHome, { recursive: true, mode: 0o700 });
+    if (process.platform === 'win32') tightenWin32Acl(easyMcpHome, { isDir: true });
     fs.writeFileSync(tmp, JSON.stringify({ ...loadConfig(), ...patch }, null, 2) + '\n', { mode: 0o600 });
     fs.renameSync(tmp, configFile);
+    if (process.platform !== 'win32') fs.chmodSync(configFile, 0o600);
+    else tightenWin32Acl(configFile, { isDir: false, onWarn: (m) => pushServerLog('warn', 'server', m) });
   } catch (err) {
     try { fs.unlinkSync(tmp); } catch {}
     throw new HttpError(500, `Failed to save config: ${err?.message || 'write error'}`);
@@ -256,10 +267,12 @@ function saveConfig(patch) {
 }
 function writePrivateFile(filePath, content) {
   fs.mkdirSync(easyMcpHome, { recursive: true, mode: 0o700 });
+  if (process.platform === 'win32') tightenWin32Acl(easyMcpHome, { isDir: true });
   const tmp = filePath + '.tmp.' + process.pid;
   fs.writeFileSync(tmp, content, { mode: 0o600 });
   fs.renameSync(tmp, filePath);
   if (process.platform !== 'win32') fs.chmodSync(filePath, 0o600);
+  else tightenWin32Acl(filePath, { isDir: false, onWarn: (m) => pushServerLog('warn', 'server', m) });
 }
 function registerRedactSecret(secret) {
   if (typeof secret === 'string' && secret.length >= 8 && !REDACT_SECRETS.includes(secret)) {
@@ -355,6 +368,12 @@ let DISABLE_SHELL = !args.includes('--enable-shell') && process.env.EASY_MCP_ENA
 let READ_ONLY = args.includes('--read-only') || process.env.EASY_MCP_READ_ONLY === '1';
 let SKIP_JAIL = args.includes('--dangerously-skip-jail') || process.env.EASY_MCP_SKIP_JAIL === '1';
 let PROTECT_SECRETS = !args.includes('--allow-secrets') && process.env.EASY_MCP_PROTECT_SECRETS !== '0';
+let ALLOW_QUERY_TOKEN = args.includes('--allow-query-token') || process.env.EASY_MCP_ALLOW_QUERY_TOKEN === '1';
+let AUDIT_LOG_ENABLED = args.includes('--audit-log') || process.env.EASY_MCP_AUDIT_LOG === '1' || loadConfig().auditLogEnabled === true;
+let CONFIRM_WRITES = args.includes('--confirm-writes') || process.env.EASY_MCP_CONFIRM_WRITES === '1' || loadConfig().confirmWrites === true;
+const rawTunnelIdleMin = argValue('--tunnel-idle-minutes', process.env.EASY_MCP_TUNNEL_IDLE_MINUTES ?? loadConfig().tunnelIdleMinutes ?? '0');
+let TUNNEL_IDLE_MINUTES = Math.max(0, Math.min(1440, Number.isFinite(Number(rawTunnelIdleMin)) ? Math.floor(Number(rawTunnelIdleMin)) : 0));
+let lastMcpActivityAt = Date.now();
 let projectRoot = path.resolve(process.env.EASY_MCP_PROJECT || findPositionalArg(args) || process.cwd());
 
 const MAX_GLOBAL_PRESETS = 100;
@@ -783,20 +802,22 @@ const RESULT_PREVIEW_TOOLS = new Set([
 ]);
 
 function recordCall(tool, ok, ms, extra = {}) {
+  lastMcpActivityAt = Date.now();
   totalCalls++;
   if (!ok) totalErrors++;
   let argsStr = '';
   try { argsStr = JSON.stringify(extra.args ?? {}); } catch { argsStr = String(extra.args); }
-  const fullArgs = argsStr.slice(0, 20000);
-  const fullError = extra.error ? String(extra.error).slice(0, 20000) : '';
+  const fullArgs = redactLogSecrets(argsStr).slice(0, 20000);
+  const fullError = extra.error ? redactLogSecrets(String(extra.error)).slice(0, 20000) : '';
   const fullResult = (ok && RESULT_PREVIEW_TOOLS.has(tool) && extra.result != null)
     ? redactLogSecrets(String(extra.result)).slice(0, 20000)
     : '';
-  const summary = extra.summary || formatCallSummary(tool, extra.args, extra.meta);
+  const summary = redactLogSecrets(extra.summary || formatCallSummary(tool, extra.args, extra.meta));
   const callId = extra.id || ++callSeq;
+  const ts = extra.ts || new Date().toISOString();
   recentCalls.unshift({
     id: callId,
-    ts: extra.ts || new Date().toISOString(),
+    ts,
     tool,
     ok,
     ms,
@@ -812,12 +833,41 @@ function recordCall(tool, ok, ms, extra = {}) {
     ua: String(extra.userAgent || '').slice(0, 200)
   });
   if (recentCalls.length > 150) recentCalls.length = 150;
+  auditLogger.write({
+    ts,
+    callId,
+    tool,
+    ok,
+    ms,
+    source: extra.source || 'MCP',
+    authKind: extra.authKind || '',
+    scope: extra.scope || '',
+    clientId: extra.clientId || '',
+    summary,
+    error: ok ? '' : fullError.split(/\r?\n/)[0]
+  });
   const logText = ok
     ? `$ ${tool} — ${String(summary || tool).slice(0, 220)} (${ms} ms)`
     : `$ ${tool} — FAILED (${ms} ms): ${fullError.split(/\r?\n/)[0].slice(0, 240)}`;
   pushServerLog(ok ? 'ok' : 'error', 'tool', logText, { callId });
   noteSessionActivity(extra.sessionId);
 }
+
+const ephemeralTokens = createEphemeralTokenStore({
+  onChange: () => scheduleDashboardPush('security')
+});
+
+const auditLogger = createAuditLogger({
+  easyMcpHome,
+  isEnabled: () => AUDIT_LOG_ENABLED,
+  redact: redactLogSecrets,
+  onWarn: (msg) => pushServerLog('warn', 'server', msg)
+});
+
+const approvalGate = createApprovalGate({
+  onChange: () => scheduleDashboardPush('approvals'),
+  redact: redactLogSecrets
+});
 
 const pathGuard = createPathGuard({
   getProjectRoot: () => projectRoot,
@@ -889,12 +939,14 @@ function rotateMasterToken({ revokeOAuthAndSessions = true, saveToActiveKey = tr
   let closedSessions = 0;
   let revokedClients = 0;
   let revokedTokens = 0;
+  let revokedEphemeral = 0;
   if (revokeOAuthAndSessions) {
     closedSessions = clearTrackedSessions();
     if (oauth) ({ revokedClients, revokedTokens } = oauth.revokeAllOAuthState());
+    revokedEphemeral = ephemeralTokens.revokeAll();
   }
-  console.log(`Security: master token rotated (${ephemeral ? 'ephemeral' : 'persistent'}; closed ${closedSessions} session(s), revoked ${revokedClients} OAuth client(s) / ${revokedTokens} token(s))`);
-  return { closedSessions, revokedClients, revokedTokens };
+  console.log(`Security: master token rotated (${ephemeral ? 'ephemeral' : 'persistent'}; closed ${closedSessions} session(s), revoked ${revokedClients} OAuth client(s) / ${revokedTokens} OAuth token(s) / ${revokedEphemeral} ephemeral token(s))`);
+  return { closedSessions, revokedClients, revokedTokens, revokedEphemeral };
 }
 
 const tunnel = createTunnelManager({
@@ -1015,21 +1067,30 @@ function isPublicPath(p) {
 
 function bearerOf(req, url) {
   const header = req.headers.authorization || '';
-  return header.startsWith('Bearer ') ? header.slice(7)
-    : (req.headers['x-easy-mcp-token'] || url.searchParams.get('token') || req._pathToken || '');
+  if (header.startsWith('Bearer ')) return header.slice(7);
+  if (req.headers['x-easy-mcp-token']) return req.headers['x-easy-mcp-token'];
+  if (ALLOW_QUERY_TOKEN) {
+    const qTok = url && url.searchParams.get('token');
+    if (qTok) return qTok;
+  }
+  return req._pathToken || '';
 }
 
 const ALL_MASTER_SCOPES = new Set(['mcp', 'mcp:read', 'mcp:write', 'mcp:shell']);
 function authorized(req, url) {
   if (!TOKEN) return null; // fail closed
   const given = bearerOf(req, url);
-  if (!given) return null;
-  if (safeEqual(given, TOKEN)) {
-    return { ok: true, kind: 'master', clientId: null, scope: 'mcp', scopes: ALL_MASTER_SCOPES };
+  if (given) {
+    if (safeEqual(given, TOKEN)) {
+      return { ok: true, kind: 'master', clientId: null, scope: 'mcp', scopes: ALL_MASTER_SCOPES };
+    }
   }
+  // Ephemeral RAM-only SSE session tokens are bound to their sessionId and passed
+  // on the SSE endpoint URL (/messages?sessionId=...&token=... or /mcp?sessionId=...&token=...).
   const sid = url.searchParams.get('sessionId');
   const sseAuth = sid ? sseSessionTokens.get(sid) : null;
-  if (sseAuth && safeEqual(given, sseAuth.token)) {
+  const sseGiven = given || (sseAuth ? (url.searchParams.get('token') || '') : '');
+  if (sseAuth && sseGiven && safeEqual(sseGiven, sseAuth.token)) {
     return {
       ok: true,
       kind: sseAuth.kind || 'sse',
@@ -1038,13 +1099,31 @@ function authorized(req, url) {
       scopes: sseAuth.scopes
     };
   }
+  if (!given) return null;
+  const eph = ephemeralTokens.verify(given);
+  if (eph) return eph;
   return oauth.verifyOAuthBearer(given);
 }
+
+const tunnelIdleWatchdog = createTunnelIdleWatchdog({
+  getTunnelMode: () => tunnel.getTunnelMode(),
+  stopTunnel: () => {
+    tunnel.stopTunnel();
+    tunnel.setTunnelStatus('Stopped automatically after idle timeout', 'info');
+    scheduleDashboardPush('tunnel');
+  },
+  getIdleMinutes: () => TUNNEL_IDLE_MINUTES,
+  getLastActivityTs: () => lastMcpActivityAt,
+  onIdleStop: (mins, mode) => {
+    pushServerLog('info', 'tunnel', `Auto-stopped ${mode} tunnel after ${mins} minute(s) of MCP inactivity`);
+  }
+});
 
 // ---------------------------------------------------------------------------
 // Dashboard restart helpers
 // ---------------------------------------------------------------------------
 function softRestart() {
+  approvalGate.denyAll('Server soft-restarted');
   stopActiveReplSessions('soft-restart');
   toolRegistry.resetJobs();
   clearTrackedSessions();
@@ -1074,6 +1153,10 @@ function scheduleFullRestart() {
         ...(!DISABLE_SHELL ? ['--enable-shell'] : []),
         ...(!PROTECT_SECRETS ? ['--allow-secrets'] : []),
         ...(SKIP_JAIL ? ['--dangerously-skip-jail'] : []),
+        ...(ALLOW_QUERY_TOKEN ? ['--allow-query-token'] : []),
+        ...(AUDIT_LOG_ENABLED ? ['--audit-log'] : []),
+        ...(CONFIRM_WRITES ? ['--confirm-writes'] : []),
+        ...(TUNNEL_IDLE_MINUTES > 0 ? ['--tunnel-idle-minutes', String(TUNNEL_IDLE_MINUTES)] : []),
         ...(tMode === 'none' ? ['--no-tunnel'] : [])
       ]
     : [process.execPath, path.join(__dirname, 'index.js'), ...process.argv.slice(2)];
@@ -1108,7 +1191,9 @@ function scheduleFullRestart() {
   closeAllDashboardSse();
   setTimeout(() => {
     try { tunnel.stopTunnel(); } catch {}
-    tunnel.clearPidFile();
+    tunnelIdleWatchdog.stop();
+  approvalGate.denyAll('Server shutting down');
+  tunnel.clearPidFile();
     oauth.saveOAuthSync();
     try {
       server.close(() => process.exit(0));
@@ -1161,6 +1246,14 @@ function dashboardData() {
     disableShell: DISABLE_SHELL,
     skipJail: SKIP_JAIL,
     protectSecrets: PROTECT_SECRETS,
+    allowQueryToken: ALLOW_QUERY_TOKEN,
+    auditLogEnabled: AUDIT_LOG_ENABLED,
+    auditLogPath: auditLogger.logPath,
+    confirmWrites: CONFIRM_WRITES,
+    tunnelIdleMinutes: TUNNEL_IDLE_MINUTES,
+    projectIgnore: pathGuard.getProjectIgnoreSummary(),
+    ephemeralTokens: ephemeralTokens.list(),
+    pendingToolApprovals: approvalGate.listPending(),
     profilesSummary,
     profilesState,
     replSessions,
@@ -1424,6 +1517,35 @@ async function handleRpc(msg, sessionId, source, userAgent, authCtx, signal = nu
         : null;
       const execPromise = (async () => {
         try {
+          lastMcpActivityAt = Date.now();
+          if (CONFIRM_WRITES) {
+            const toolMeta = toolRegistry.TOOLS.find(t => t.name === params.name) || null;
+            if (requiresApprovalForCall(params.name, params.arguments, toolMeta)) {
+              const summary = formatCallSummary(params.name, params.arguments, null);
+              pushServerLog('warn', 'server', `Awaiting dashboard approval for ${params.name}: ${summary}`);
+              const decision = await approvalGate.requestApproval({
+                tool: params.name,
+                args: params.arguments,
+                summary,
+                source,
+                authCtx,
+                signal
+              });
+              if (!decision.approved) {
+                recordCall(params.name, false, 0, {
+                  args: params.arguments,
+                  error: decision.reason || 'Tool call denied by user',
+                  sessionId,
+                  source,
+                  userAgent,
+                  authKind: authCtx?.kind,
+                  scope: authCtx?.scope,
+                  clientId: authCtx?.clientId
+                });
+                return { content: [{ type: 'text', text: `Error: ${decision.reason || 'Tool call denied by user'}` }], isError: true };
+              }
+            }
+          }
           const res = await toolRegistry.callToolDetailed(params.name, params.arguments, sessionId, source, userAgent, authCtx, { signal });
           return { content: [{ type: 'text', text: res.text }], isError: !!res.isError };
         } catch (err) {
@@ -1629,17 +1751,26 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 401, { error: 'Unauthorized' });
       }
     } else if (!isPublicPath(url.pathname)) {
-      const rateKey = getClientRateKey(req);
+      const rateKey = getClientRateKey(req, { tunnelMode: tunnel.getTunnelMode() });
       const isProtectedTransport = url.pathname === '/mcp' || url.pathname === '/sse' || url.pathname === '/messages' || url.pathname === '/call';
-      const preCheck = bearerFailLimiter.check(rateKey);
-      if (!preCheck.allowed) {
+      // Check per-key rate limit before auth so a single brute-forcing client is blocked,
+      // while deferring the global cap to unauthenticated/failed requests so random internet
+      // scanners cannot DoS an active authenticated AI session.
+      const keyPreCheck = bearerFailLimiter.checkKeyOnly(rateKey);
+      if (!keyPreCheck.allowed) {
         if (isProtectedTransport) recordTransportError(req, 429, 'Rate limit exceeded (too many authentication failures)');
-        res.setHeader('Retry-After', String(preCheck.retryAfterSec));
+        res.setHeader('Retry-After', String(keyPreCheck.retryAfterSec));
         return sendJson(res, 429, { error: 'rate_limited', error_description: 'Too many authentication failures, try again in a minute' });
       }
 
       const authCtx = authorized(req, url);
       if (!authCtx) {
+        const globalPreCheck = bearerFailLimiter.check(rateKey);
+        if (!globalPreCheck.allowed) {
+          if (isProtectedTransport) recordTransportError(req, 429, 'Rate limit exceeded (too many authentication failures)');
+          res.setHeader('Retry-After', String(globalPreCheck.retryAfterSec));
+          return sendJson(res, 429, { error: 'rate_limited', error_description: 'Too many authentication failures, try again in a minute' });
+        }
         const failRes = bearerFailLimiter.record(rateKey);
         if (!failRes.allowed) {
           if (isProtectedTransport) recordTransportError(req, 429, 'Rate limit exceeded (too many authentication failures)');
@@ -1685,7 +1816,7 @@ const server = http.createServer(async (req, res) => {
         'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "frame-ancestors 'none'"
+        'Content-Security-Policy': "default-src 'self'; script-src-elem 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
       });
       return res.end(DASHBOARD_HTML.replace('__EASY_MCP_ADMIN__', ADMIN_SECRET));
     }
@@ -1863,6 +1994,25 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.disableShell === 'boolean') { DISABLE_SHELL = body.disableShell; toolsChanged = true; }
       if (typeof body.skipJail === 'boolean') { SKIP_JAIL = body.skipJail; toolsChanged = true; }
       if (typeof body.protectSecrets === 'boolean') { PROTECT_SECRETS = body.protectSecrets; }
+      if (typeof body.allowQueryToken === 'boolean') { ALLOW_QUERY_TOKEN = body.allowQueryToken; }
+      if (typeof body.auditLogEnabled === 'boolean') {
+        AUDIT_LOG_ENABLED = body.auditLogEnabled;
+        saveConfig({ auditLogEnabled: AUDIT_LOG_ENABLED });
+      }
+      if (typeof body.confirmWrites === 'boolean') {
+        CONFIRM_WRITES = body.confirmWrites;
+        saveConfig({ confirmWrites: CONFIRM_WRITES });
+        if (!CONFIRM_WRITES) approvalGate.denyAll('Interactive write confirmation turned off');
+      }
+      if (body.tunnelIdleMinutes !== undefined) {
+        const mins = Number(body.tunnelIdleMinutes);
+        if (!Number.isFinite(mins) || mins < 0 || mins > 1440) {
+          return sendJson(res, 400, { success: false, error: 'tunnelIdleMinutes must be between 0 and 1440' });
+        }
+        TUNNEL_IDLE_MINUTES = Math.floor(mins);
+        lastMcpActivityAt = Date.now();
+        saveConfig({ tunnelIdleMinutes: TUNNEL_IDLE_MINUTES });
+      }
       if (typeof body.includeTokenInLink === 'boolean') {
         INCLUDE_TOKEN_IN_LINK = body.includeTokenInLink;
         saveConfig({ includeTokenInLink: INCLUDE_TOKEN_IN_LINK });
@@ -1895,6 +2045,10 @@ const server = http.createServer(async (req, res) => {
         disableShell: DISABLE_SHELL,
         skipJail: SKIP_JAIL,
         protectSecrets: PROTECT_SECRETS,
+        allowQueryToken: ALLOW_QUERY_TOKEN,
+        auditLogEnabled: AUDIT_LOG_ENABLED,
+        confirmWrites: CONFIRM_WRITES,
+        tunnelIdleMinutes: TUNNEL_IDLE_MINUTES,
         includeTokenInLink: INCLUDE_TOKEN_IN_LINK,
         cloudflareRotateToken: CLOUDFLARE_ROTATE_TOKEN,
         cloudflareProtocol: tunnel.getCloudflareProtocol(),
@@ -2333,6 +2487,49 @@ const server = http.createServer(async (req, res) => {
       console.log(`Dashboard: revoked OAuth client ${clientId} (${revoked.client.name || 'Unnamed'}, ${revoked.revokedTokens} tokens)`);
       return sendJson(res, 200, { success: true, clientId, revokedTokens: revoked.revokedTokens });
     }
+    if (req.method === 'GET' && url.pathname === '/api/ephemeral-tokens') {
+      return sendJson(res, 200, { success: true, tokens: ephemeralTokens.list() });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/ephemeral-tokens/create') {
+      const body = await readJsonBody(req);
+      try {
+        const created = ephemeralTokens.create({
+          label: body.label,
+          scope: body.scope || 'mcp:read',
+          ttlMinutes: body.ttlMinutes ?? 60
+        });
+        registerRedactSecret(created.token);
+        pushServerLog('info', 'server', `Minted ephemeral token "${created.meta.label}" (scope: ${created.meta.scope}, TTL: ${created.meta.ttlMinutes}m)`);
+        return sendJson(res, 201, { success: true, ...created, tokens: ephemeralTokens.list() });
+      } catch (err) {
+        return sendJson(res, 400, { success: false, error: err.message });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/ephemeral-tokens/revoke') {
+      const body = await readJsonBody(req);
+      if (body && body.all) {
+        const revoked = ephemeralTokens.revokeAll();
+        pushServerLog('info', 'server', `Revoked all ${revoked} ephemeral token(s)`);
+        return sendJson(res, 200, { success: true, revoked, tokens: ephemeralTokens.list() });
+      }
+      const ok = ephemeralTokens.revoke(body && body.id);
+      if (!ok) return sendJson(res, 404, { success: false, error: 'Ephemeral token not found' });
+      pushServerLog('info', 'server', `Revoked ephemeral token ${body.id}`);
+      return sendJson(res, 200, { success: true, id: body.id, tokens: ephemeralTokens.list() });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/approvals/decide') {
+      const { id, decision } = await readJsonBody(req);
+      const outcome = approvalGate.decide(id, decision);
+      if (!outcome.ok) {
+        return sendJson(res, outcome.status, { success: false, error: outcome.error });
+      }
+      pushServerLog(
+        decision === 'approve' ? 'ok' : 'warn',
+        'server',
+        `Dashboard: ${decision === 'approve' ? 'approved' : 'denied'} tool call ${outcome.record.tool} (${outcome.record.summary})`
+      );
+      return sendJson(res, 200, { success: true, id, decision });
+    }
 
     // MCP & direct call routes
     if (req.method === 'POST' && url.pathname === '/call') {
@@ -2341,6 +2538,34 @@ const server = http.createServer(async (req, res) => {
       const onResClose = () => { if (!res.writableEnded) reqAbort.abort(); };
       res.once('close', onResClose);
       try {
+        lastMcpActivityAt = Date.now();
+        if (CONFIRM_WRITES) {
+          const toolMeta = toolRegistry.TOOLS.find(t => t.name === name) || null;
+          if (requiresApprovalForCall(name, toolArgs, toolMeta)) {
+            const summary = formatCallSummary(name, toolArgs, null);
+            pushServerLog('warn', 'server', `Awaiting dashboard approval for ${name}: ${summary}`);
+            const decision = await approvalGate.requestApproval({
+              tool: name,
+              args: toolArgs,
+              summary,
+              source: 'Direct',
+              authCtx: req._auth,
+              signal: reqAbort.signal
+            });
+            if (!decision.approved) {
+              recordCall(name, false, 0, {
+                args: toolArgs,
+                error: decision.reason || 'Tool call denied by user',
+                source: 'Direct',
+                userAgent: req.headers['user-agent'] || '',
+                authKind: req._auth?.kind,
+                scope: req._auth?.scope,
+                clientId: req._auth?.clientId
+              });
+              return sendJson(res, 403, { success: false, error: decision.reason || 'Tool call denied by user' });
+            }
+          }
+        }
         const resObj = await toolRegistry.callToolDetailed(name, toolArgs, undefined, 'Direct', req.headers['user-agent'] || '', req._auth, { signal: reqAbort.signal });
         if (resObj.isError) {
           return sendJson(res, 400, { success: false, result: resObj.text, error: resObj.error || resObj.text });
@@ -2657,6 +2882,8 @@ function shutdown(signal) {
   console.log(`Easy MCP shutting down (${signal})…`);
   clearInterval(cleanupTimer);
   try { tunnel.stopTunnel(); } catch {}
+  tunnelIdleWatchdog.stop();
+  approvalGate.denyAll('Server shutting down');
   tunnel.clearPidFile();
   stopActiveReplSessions('shutdown');
   closeAllDashboardSse();
@@ -2686,6 +2913,7 @@ server.listen(PORT, '127.0.0.1', () => {
   boundPort = actualPort;
   tunnel.writePidFile();
   console.log(`Easy MCP server on http://127.0.0.1:${actualPort} — project: ${projectRoot}`);
+  tunnelIdleWatchdog.start();
   tunnel.startTunnel(tunnel.getTunnelMode()).catch(err => {
     const mode = tunnel.getTunnelMode();
     tunnel.setTunnelStatus(mode === 'cloudflare' ? tunnel.friendlyCloudflareMessage(err.message) : err.message, 'error');

@@ -18,6 +18,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
+const { tightenWin32Acl } = require('./server/security');
 
 let VERSION = '0.0.0';
 try { VERSION = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8')).version || VERSION; } catch {}
@@ -83,7 +84,7 @@ function checkForUpdate() {
 }
 
 const args = process.argv.slice(2);
-const VALUE_FLAGS = new Set(['--port', '--token']);
+const VALUE_FLAGS = new Set(['--port', '--token', '--tunnel-idle-minutes']);
 function argValue(name, fallback) {
   const i = args.indexOf(name);
   if (i >= 0 && i + 1 < args.length && !args[i + 1].startsWith('--')) return args[i + 1];
@@ -113,6 +114,7 @@ const VALID_TOKEN_RE = /^[A-Za-z0-9._~-]{12,256}$/;
 
 function writeSecretFile(filePath, content) {
   fs.mkdirSync(easyMcpHome, { recursive: true, mode: 0o700 });
+  if (process.platform === 'win32') tightenWin32Acl(easyMcpHome, { isDir: true });
   const tmp = `${filePath}.tmp.${process.pid}.${Date.now()}`;
   try {
     fs.writeFileSync(tmp, content, { mode: 0o600 });
@@ -122,6 +124,7 @@ function writeSecretFile(filePath, content) {
     throw err;
   }
   if (process.platform !== 'win32') fs.chmodSync(filePath, 0o600);
+  else tightenWin32Acl(filePath, { isDir: false, onWarn: (msg) => console.warn(msg) });
 }
 
 function loadToken() {
@@ -311,6 +314,11 @@ async function main() {
   if (args.includes('--enable-shell')) serverArgs.push('--enable-shell');
   if (args.includes('--disable-shell')) serverArgs.push('--disable-shell');
   if (args.includes('--allow-secrets')) serverArgs.push('--allow-secrets');
+  if (args.includes('--allow-query-token')) serverArgs.push('--allow-query-token');
+  if (args.includes('--audit-log')) serverArgs.push('--audit-log');
+  if (args.includes('--confirm-writes')) serverArgs.push('--confirm-writes');
+  const idleMin = argValue('--tunnel-idle-minutes', '');
+  if (idleMin) serverArgs.push('--tunnel-idle-minutes', idleMin);
   if (SKIP_JAIL) serverArgs.push('--dangerously-skip-jail');
   // A full restart from the dashboard re-launches this exact command detached,
   // pinned to the resolved port and without repeating --rotate-token.
@@ -343,7 +351,9 @@ async function main() {
 
   console.log(`Easy MCP v${VERSION}`);
   console.log(`Project:   ${projectDir}`);
-  checkForUpdate();
+  if (args.includes('--check-updates') || process.env.EASY_MCP_CHECK_UPDATES === '1') {
+    checkForUpdate();
+  }
   if (SKIP_JAIL) console.log('WARNING: --dangerously-skip-jail is ON. The AI can read, write and run commands anywhere on this machine.');
   console.log(`Dashboard: ${localDashboard}`);
 

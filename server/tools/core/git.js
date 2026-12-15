@@ -10,7 +10,8 @@ const { stripAnsi, safePrefix } = require('../shared/output');
  * Parses `git ... --name-status -z` output and returns any unique touched
  * file paths (including rename/copy source and destination) matching Secret Guard.
  */
-function findSensitiveGitPaths(nameStatusOutput) {
+function findSensitiveGitPaths(nameStatusOutput, extraMatcher = null) {
+  const isBlocked = (p) => isSensitiveRelPath(p) || (typeof extraMatcher === 'function' && !!extraMatcher(p));
   const tokens = String(nameStatusOutput || '').split('\0');
   const sensitive = new Set();
   for (let i = 0; i < tokens.length; i++) {
@@ -22,11 +23,11 @@ function findSensitiveGitPaths(nameStatusOutput) {
     if (/^[RC]\d*$/.test(tok)) {
       const p1 = tokens[++i] || '';
       const p2 = tokens[++i] || '';
-      if (p1 && isSensitiveRelPath(p1)) sensitive.add(p1);
-      if (p2 && isSensitiveRelPath(p2)) sensitive.add(p2);
+      if (p1 && isBlocked(p1)) sensitive.add(p1);
+      if (p2 && isBlocked(p2)) sensitive.add(p2);
     } else if (/^[MADTUX]\d*$/.test(tok)) {
       const p = tokens[++i] || '';
-      if (p && isSensitiveRelPath(p)) sensitive.add(p);
+      if (p && isBlocked(p)) sensitive.add(p);
     }
   }
   return [...sensitive];
@@ -52,7 +53,7 @@ function parseDiffGitPaths(headerLine) {
  * Defense-in-depth redactor that removes any `diff --git` patch section touching
  * a Secret-Guard-protected file path.
  */
-function redactSensitiveDiffOutput(diffText, extraPaths = []) {
+function redactSensitiveDiffOutput(diffText, extraPaths = [], extraMatcher = null) {
   const extraSet = new Set(extraPaths);
   const lines = String(diffText || '').split('\n');
   const out = [];
@@ -60,7 +61,7 @@ function redactSensitiveDiffOutput(diffText, extraPaths = []) {
   for (const line of lines) {
     if (line.startsWith('diff --git ')) {
       const paths = parseDiffGitPaths(line);
-      skipping = paths.some(p => extraSet.has(p) || isSensitiveRelPath(p));
+      skipping = paths.some(p => extraSet.has(p) || isSensitiveRelPath(p) || (typeof extraMatcher === 'function' && !!extraMatcher(p)));
     }
     if (!skipping) out.push(line);
   }
@@ -178,13 +179,17 @@ const tools = [
           if (stat_only) gargs.push('--stat');
 
           let sensitivePaths = [];
+          const projectIgnoreMatcher = (relInRepo) => {
+            if (!relInRepo) return false;
+            return deps.pathGuard.isSensitivePath(path.resolve(repoAbs, relInRepo));
+          };
           if (deps.isProtectSecrets()) {
             const scanArgs = ['diff', '--name-status', '-z'];
             if (staged) scanArgs.push('--cached');
             scanArgs.push('--', rel || '.');
             const scanRes = await deps.runner.runGit(scanArgs, 30000, repoAbs);
             if (scanRes.exitCode === 0) {
-              sensitivePaths = findSensitiveGitPaths(scanRes.stdout);
+              sensitivePaths = findSensitiveGitPaths(scanRes.stdout, projectIgnoreMatcher);
             }
           }
 
@@ -199,7 +204,7 @@ const tools = [
           if (diffRes.exitCode !== 0) throw new Error(diffRes.output || 'git diff failed');
           let out = diffRes.output;
           if (deps.isProtectSecrets()) {
-            out = redactSensitiveDiffOutput(out, sensitivePaths);
+            out = redactSensitiveDiffOutput(out, sensitivePaths, projectIgnoreMatcher);
           }
           if (!out) out = '(no diff)';
           const secretNote = sensitivePaths.length > 0
@@ -237,6 +242,10 @@ const tools = [
           if (!rev || rev.startsWith('-') || rev.includes('\0') || /[\r\n]/.test(rev)) throw new Error('Invalid git ref');
 
           let sensitivePaths = [];
+          const projectIgnoreMatcher = (relInRepo) => {
+            if (!relInRepo) return false;
+            return deps.pathGuard.isSensitivePath(path.resolve(repoAbs, relInRepo));
+          };
           if (deps.isProtectSecrets()) {
             const { hasExplicitPath, rawPath } = extractRevPathSpec(rev);
             const typeRes = await deps.runner.runGit(['cat-file', '-t', rev], 30000, repoAbs);
@@ -244,7 +253,7 @@ const tools = [
             if (hasExplicitPath && objType !== 'commit' && objType !== 'tag') {
               const normPath = rawPath.replace(/^(\.\/|\/)+/, '');
               const projNorm = normPath ? deps.pathGuard.relOf(path.resolve(repoAbs, normPath)) : '';
-              if (normPath && (isSensitiveRelPath(normPath) || (projNorm && isSensitiveRelPath(projNorm)))) {
+              if (normPath && (isSensitiveRelPath(normPath) || (projNorm && isSensitiveRelPath(projNorm)) || projectIgnoreMatcher(normPath))) {
                 throw new Error(`Access to sensitive file "${normPath}" is blocked by Secret Guard. Ask the user to disable "Protect Secrets" in the Easy MCP dashboard if needed.`);
               }
             }
@@ -259,7 +268,7 @@ const tools = [
                 for (const entry of entries) {
                   const fullRel = basePrefix ? `${basePrefix}/${entry}` : entry;
                   const projRel = deps.pathGuard.relOf(path.resolve(repoAbs, fullRel));
-                  if (isSensitiveRelPath(fullRel) || isSensitiveRelPath(projRel)) {
+                  if (isSensitiveRelPath(fullRel) || isSensitiveRelPath(projRel) || projectIgnoreMatcher(fullRel)) {
                     throw new Error(`Viewing git tree "${rev}" containing protected secret file "${fullRel}" is blocked by Secret Guard.`);
                   }
                 }
@@ -269,7 +278,7 @@ const tools = [
             if (!objType || objType === 'commit' || objType === 'tag') {
               const scanRes = await deps.runner.runGit(['show', '--format=', '--name-status', '-m', '-z', rev], 30000, repoAbs);
               if (scanRes.exitCode === 0) {
-                sensitivePaths = findSensitiveGitPaths(scanRes.stdout);
+                sensitivePaths = findSensitiveGitPaths(scanRes.stdout, projectIgnoreMatcher);
               }
             }
           }
@@ -288,7 +297,7 @@ const tools = [
           const commitCount = (commitMatches && commitMatches.length) || 1;
           let out = showRes.output;
           if (deps.isProtectSecrets()) {
-            out = redactSensitiveDiffOutput(out, sensitivePaths);
+            out = redactSensitiveDiffOutput(out, sensitivePaths, projectIgnoreMatcher);
           }
           if (!out) out = '(no output)';
           const secretNote = sensitivePaths.length > 0

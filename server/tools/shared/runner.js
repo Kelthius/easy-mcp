@@ -700,7 +700,7 @@ function createProcessRunner({
     const quoteCmdArg = (s) => {
       const str = String(s);
       if (!str.length) return '""';
-      return /\s/.test(str) ? `"${str}"` : str;
+      return /[\s,;=\(\)]/.test(str) ? `"${str}"` : str;
     };
     const cmdLine = [quoteCmdArg(resolvedBin), ...pargs.map(quoteCmdArg)].join(' ');
     return {

@@ -22,16 +22,58 @@ const CLI_MODES = ['oneshot', 'repl', 'auto'];
 const VALID_CLI_IDENTIFIER_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
 const UNSAFE_REGEX_RE = /\((?:[^()\\]|\\.)*[*+?]\s*\)[*+{]|\((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*\)[*+{]/;
 const SHELL_BINARY_BASENAMES = new Set([
-  'cmd.exe', 'powershell.exe', 'pwsh.exe', 'pwsh',
-  'bash', 'bash.exe', 'sh', 'sh.exe', 'zsh', 'fish',
-  'wsl.exe', 'wscript.exe', 'cscript.exe', 'mshta.exe'
+  'cmd', 'cmd.exe', 'powershell', 'powershell.exe', 'pwsh', 'pwsh.exe',
+  'bash', 'bash.exe', 'sh', 'sh.exe', 'zsh', 'fish', 'dash', 'ash', 'ksh', 'csh', 'tcsh',
+  'wsl', 'wsl.exe', 'wscript.exe', 'cscript.exe', 'mshta.exe',
+  'rundll32.exe', 'regsvr32.exe', 'busybox', 'env', 'ssh', 'ssh.exe'
 ]);
+
+const GENERAL_INTERPRETER_BASENAMES = new Set([
+  'python', 'python3', 'python.exe', 'python3.exe', 'py', 'py.exe',
+  'node', 'node.exe', 'perl', 'perl.exe', 'ruby', 'ruby.exe',
+  'php', 'php.exe', 'awk', 'gawk', 'mawk'
+]);
+
+const INTERPRETER_EVAL_FLAGS = new Set([
+  '-c', '-e', '--eval', '-p', '--print', '-r', '-m', '--interactive', '-i'
+]);
+
+function resolveCanonicalBaseName(execPath) {
+  const raw = String(execPath || '').trim();
+  if (!raw) return '';
+  let resolved = raw;
+  try {
+    resolved = fs.realpathSync(raw);
+  } catch {}
+  return path.basename(resolved.replace(/\\/g, '/')).toLowerCase();
+}
 
 function isShellBinaryPath(execPath) {
   const raw = String(execPath || '').trim();
   if (!raw) return false;
-  const base = path.basename(raw.replace(/\\/g, '/')).toLowerCase();
-  return SHELL_BINARY_BASENAMES.has(base);
+  const directBase = path.basename(raw.replace(/\\/g, '/')).toLowerCase();
+  if (SHELL_BINARY_BASENAMES.has(directBase)) return true;
+  const realBase = resolveCanonicalBaseName(raw);
+  return SHELL_BINARY_BASENAMES.has(realBase);
+}
+
+/**
+ * Flags bare scripting interpreters (e.g. python/node/perl with no fixed script in defaultArgs,
+ * or with inline eval flags like -c / -e) that would let an AI execute arbitrary OS commands
+ * despite CLI Sandbox restrictions.
+ */
+function isBareInterpreterPath(execPath, defaultArgs = []) {
+  const raw = String(execPath || '').trim();
+  if (!raw) return false;
+  const directBase = path.basename(raw.replace(/\\/g, '/')).toLowerCase();
+  const realBase = resolveCanonicalBaseName(raw);
+  if (!GENERAL_INTERPRETER_BASENAMES.has(directBase) && !GENERAL_INTERPRETER_BASENAMES.has(realBase)) {
+    return false;
+  }
+  const argsList = Array.isArray(defaultArgs) ? defaultArgs.map(a => String(a || '').trim()).filter(Boolean) : [];
+  if (!argsList.length) return true;
+  // Reject a dangling eval flag (e.g. `['-e']` or `['-c']`) where caller args supply the code string.
+  return INTERPRETER_EVAL_FLAGS.has(argsList[argsList.length - 1].toLowerCase());
 }
 
 function validatePromptPattern(pattern) {
@@ -142,10 +184,11 @@ function normalizeCliTool(raw, { strict = false } = {}) {
   const enabled = raw.enabled === undefined ? true : !!raw.enabled;
   const allowShellBinary = !!raw.allowShellBinary;
 
-  if (strict && isShellBinaryPath(executablePath) && !allowShellBinary) {
+  if (strict && !allowShellBinary && (isShellBinaryPath(executablePath) || isBareInterpreterPath(executablePath, defaultArgs))) {
     const base = path.basename(executablePath.replace(/\\/g, '/'));
+    const kindLabel = isShellBinaryPath(executablePath) ? 'shell interpreter' : 'unrestricted scripting interpreter';
     throw new Error(
-      `CLI tool "${identifier}" points to shell interpreter "${base}", which bypasses CLI Sandbox restrictions. Confirm allowShellBinary: true to explicitly allow it.`
+      `CLI tool "${identifier}" points to ${kindLabel} "${base}", which bypasses CLI Sandbox restrictions. Pin a specific script in defaultArgs or confirm allowShellBinary: true to explicitly allow it.`
     );
   }
 

@@ -7,7 +7,8 @@ const {
   sha256hex,
   safeEqual,
   getClientRateKey,
-  createRateLimiter
+  createRateLimiter,
+  tightenWin32Acl
 } = require('./security');
 
 const SUPPORTED_SCOPES = ['mcp', 'mcp:read', 'mcp:write', 'mcp:shell'];
@@ -220,6 +221,7 @@ function createOAuthManager({
             await fs.promises.writeFile(tmp, data, { mode: 0o600 });
             await fs.promises.rename(tmp, file);
             if (process.platform !== 'win32') await fs.promises.chmod(file, 0o600);
+            else tightenWin32Acl(file, { isDir: false });
           } catch (err) {
             try { await fs.promises.unlink(tmp); } catch {}
             throw err;

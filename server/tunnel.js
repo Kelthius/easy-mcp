@@ -239,9 +239,20 @@ function createTunnelManager({
     const extractDir = tmp + '.dir';
 
     cloudflaredDownloadPromise = (async () => {
+      const ALLOWED_DOWNLOAD_HOSTS = new Set([
+        'github.com',
+        'objects.githubusercontent.com',
+        'release-assets.githubusercontent.com',
+        'github-releases.githubusercontent.com'
+      ]);
+      const pinnedVersion = String(process.env.EASY_MCP_CLOUDFLARED_VERSION || '').trim();
+      const pinnedSha256 = String(process.env.EASY_MCP_CLOUDFLARED_SHA256 || '').trim().toLowerCase();
       let downloadUrl = '';
       let expectedSha = '';
-      try {
+      if (pinnedVersion && pinnedSha256 && /^[A-Za-z0-9._-]+$/.test(pinnedVersion) && /^[0-9a-f]{64}$/.test(pinnedSha256)) {
+        downloadUrl = `https://github.com/cloudflare/cloudflared/releases/download/${encodeURIComponent(pinnedVersion)}/${name}`;
+        expectedSha = pinnedSha256;
+      } else try {
         const release = await fetchJsonHttps('https://api.github.com/repos/cloudflare/cloudflared/releases/latest', 15000);
         const parsed = extractCloudflaredSha256(release, name);
         downloadUrl = parsed.url;
@@ -277,6 +288,11 @@ function createTunnelManager({
         const get = (url, hops) => {
           if (hops > 5) return done(new Error('cloudflared download: too many redirects'));
           if (!/^https:\/\//.test(url)) return done(new Error('cloudflared download: non-HTTPS URL blocked'));
+          let targetHost = '';
+          try { targetHost = new URL(url).hostname.toLowerCase(); } catch { return done(new Error('cloudflared download: invalid URL')); }
+          if (!ALLOWED_DOWNLOAD_HOSTS.has(targetHost)) {
+            return done(new Error(`cloudflared download: untrusted redirect host "${targetHost}" blocked`));
+          }
           const req = https.get(url, { headers: { 'User-Agent': 'easy-mcp' }, timeout: 60000 }, (res) => {
             if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
               res.resume();
@@ -301,8 +317,14 @@ function createTunnelManager({
               const finalize = (attemptsLeft) => {
                 try {
                   if (name.endsWith('.tgz')) {
+                    const listRes = spawnSync('tar', ['-tzf', tmp], { encoding: 'utf8', windowsHide: true, timeout: 10000 });
+                    if (listRes.status !== 0) return done(new Error('cloudflared archive inspection failed'));
+                    const entries = String(listRes.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                    if (!entries.length || entries.some(e => e.startsWith('/') || e.includes('\\') || /^[A-Za-z]:/.test(e) || e.split('/').includes('..'))) {
+                      return done(new Error('cloudflared archive contains unsafe path entries'));
+                    }
                     fs.mkdirSync(extractDir, { recursive: true, mode: 0o700 });
-                    const r = spawnSync('tar', ['-xzf', tmp, '-C', extractDir], { stdio: 'ignore' });
+                    const r = spawnSync('tar', ['-xzf', tmp, '-C', extractDir, '--no-same-owner'], { stdio: 'ignore', windowsHide: true });
                     if (r.status !== 0) return done(new Error('cloudflared extract failed'));
                     const extracted = path.join(extractDir, 'cloudflared');
                     if (!fs.existsSync(extracted)) return done(new Error('cloudflared binary missing in archive'));

@@ -4,6 +4,63 @@ const fs = require('fs');
 const path = require('path');
 const net = require('net');
 const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+
+// ---------------------------------------------------------------------------
+// Windows NTFS ACL hardening (SID-based icacls)
+// ---------------------------------------------------------------------------
+let _cachedWin32Sid = undefined;
+
+function getWin32CurrentUserSid() {
+  if (process.platform !== 'win32') return null;
+  if (_cachedWin32Sid !== undefined) return _cachedWin32Sid;
+  try {
+    const r = spawnSync('whoami', ['/user', '/fo', 'csv', '/nh'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 4000
+    });
+    if (r.status === 0 && typeof r.stdout === 'string') {
+      const m = r.stdout.match(/S-1-[0-9-]+/);
+      if (m) {
+        _cachedWin32Sid = m[0];
+        return _cachedWin32Sid;
+      }
+    }
+  } catch {}
+  _cachedWin32Sid = null;
+  return null;
+}
+
+/**
+ * Tightens NTFS ACLs on Windows so only the current user SID has access.
+ * No-op on POSIX (which uses 0o600/0o700 mode bits). Never throws; optionally
+ * reports failures via onWarn so callers do not fail silently.
+ */
+function tightenWin32Acl(targetPath, { isDir = false, onWarn = null } = {}) {
+  if (process.platform !== 'win32' || !targetPath) return true;
+  const sid = getWin32CurrentUserSid();
+  if (!sid) {
+    if (typeof onWarn === 'function') onWarn(`Could not resolve current Windows user SID for ACL tightening on ${targetPath}`);
+    return false;
+  }
+  const grantSpec = isDir ? `*${sid}:(OI)(CI)F` : `*${sid}:F`;
+  try {
+    const r = spawnSync('icacls', [String(targetPath), '/inheritance:r', '/grant:r', grantSpec], {
+      encoding: 'utf8',
+      windowsHide: true,
+      timeout: 5000
+    });
+    if (r.status !== 0) {
+      if (typeof onWarn === 'function') onWarn(`icacls ACL tightening exited with status ${r.status} on ${targetPath}`);
+      return false;
+    }
+    return true;
+  } catch (err) {
+    if (typeof onWarn === 'function') onWarn(`icacls ACL tightening failed on ${targetPath}: ${err.message}`);
+    return false;
+  }
+}
 
 class HttpError extends Error {
   constructor(statusCode, message) {
@@ -167,7 +224,122 @@ function assertSafeWin32Path(candidate, raw) {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Per-project `.easy-mcpignore` custom Secret Guard rules
+// ---------------------------------------------------------------------------
+
+function ignorePatternToRegExp(pattern) {
+  let raw = String(pattern || '').trim().replace(/\\/g, '/');
+  if (!raw || raw.startsWith('#')) return null;
+  const dirOnly = raw.endsWith('/');
+  if (dirOnly) raw = raw.replace(/\/+$/, '');
+  const anchored = raw.startsWith('/');
+  if (anchored) raw = raw.replace(/^\/+/, '');
+  if (!raw) return null;
+
+  const hasSlash = raw.includes('/');
+  let reStr = '';
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === '*') {
+      if (raw[i + 1] === '*') {
+        if (raw[i + 2] === '/') {
+          reStr += '(?:.+/)?';
+          i += 2;
+        } else {
+          reStr += '.*';
+          i += 1;
+        }
+      } else {
+        reStr += '[^/]*';
+      }
+    } else if (ch === '?') {
+      reStr += '[^/]';
+    } else {
+      reStr += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+    }
+  }
+  const suffix = dirOnly ? '(?:/.*)?$' : '(?:/.*)?$';
+  const full = (anchored || hasSlash)
+    ? `^${reStr}${suffix}`
+    : `(?:^|/)${reStr}${suffix}`;
+  try {
+    return { raw: pattern.trim(), regex: new RegExp(full, 'i') };
+  } catch {
+    return null;
+  }
+}
+
+function parseIgnorePatterns(text) {
+  const rules = [];
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const compiled = ignorePatternToRegExp(trimmed);
+    if (compiled) rules.push(compiled);
+    if (rules.length >= 200) break;
+  }
+  return rules;
+}
+
+function matchIgnoreRules(relPosix, rules) {
+  if (!rules || !rules.length) return false;
+  const norm = normalizeSecretSegments(relPosix).join('/');
+  if (!norm) return false;
+  for (const r of rules) {
+    if (r.regex.test(norm)) return true;
+  }
+  return false;
+}
+
 function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtectSecrets }) {
+  let cachedIgnoreFile = '';
+  let cachedIgnoreMtime = -1;
+  let cachedIgnoreSize = -1;
+  let cachedIgnoreRules = [];
+
+  function loadProjectIgnoreRules() {
+    try {
+      const root = realpathOrAncestor(getProjectRoot());
+      const ignorePath = path.join(root, '.easy-mcpignore');
+      const st = fs.statSync(ignorePath);
+      if (!st.isFile() || st.size > 65536) {
+        cachedIgnoreFile = ignorePath;
+        cachedIgnoreMtime = -1;
+        cachedIgnoreSize = -1;
+        cachedIgnoreRules = [];
+        return cachedIgnoreRules;
+      }
+      if (cachedIgnoreFile === ignorePath && cachedIgnoreMtime === st.mtimeMs && cachedIgnoreSize === st.size) {
+        return cachedIgnoreRules;
+      }
+      const text = fs.readFileSync(ignorePath, 'utf8');
+      cachedIgnoreFile = ignorePath;
+      cachedIgnoreMtime = st.mtimeMs;
+      cachedIgnoreSize = st.size;
+      cachedIgnoreRules = parseIgnorePatterns(text);
+      return cachedIgnoreRules;
+    } catch {
+      cachedIgnoreMtime = -1;
+      cachedIgnoreSize = -1;
+      cachedIgnoreRules = [];
+      return cachedIgnoreRules;
+    }
+  }
+
+  function isIgnoredByProjectIgnore(relPosix) {
+    const rules = loadProjectIgnoreRules();
+    return matchIgnoreRules(relPosix, rules);
+  }
+
+  function getProjectIgnoreSummary() {
+    const rules = loadProjectIgnoreRules();
+    return {
+      active: rules.length > 0,
+      count: rules.length,
+      patterns: rules.slice(0, 30).map(r => r.raw)
+    };
+  }
   function relOf(abs) {
     const projectRoot = getProjectRoot();
     const root = realpathOrAncestor(projectRoot);
@@ -212,10 +384,10 @@ function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtect
   function isSensitivePath(abs) {
     const root = realpathOrAncestor(getProjectRoot());
     const relInput = path.relative(root, abs).split(path.sep).join('/');
-    if (isSensitiveRelPath(relInput)) return true;
+    if (isSensitiveRelPath(relInput) || isIgnoredByProjectIgnore(relInput)) return true;
     const canonical = resolveCanonicalPath(abs);
     const relCanonical = path.relative(root, canonical).split(path.sep).join('/');
-    return isSensitiveRelPath(relCanonical);
+    return isSensitiveRelPath(relCanonical) || isIgnoredByProjectIgnore(relCanonical);
   }
 
   function secretGuardError(relLabel) {
@@ -320,6 +492,8 @@ function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtect
     resolveGitPath,
     relOf,
     isSensitivePath,
+    isIgnoredByProjectIgnore,
+    getProjectIgnoreSummary,
     assertNotSensitive,
     assertDirHasNoSensitiveFiles,
     assertNotGitInternal,
@@ -405,16 +579,28 @@ function isPrivateHost(hostname) {
 // Sliding-window rate limiter
 // ---------------------------------------------------------------------------
 
-function getClientRateKey(req) {
+function getClientRateKey(req, opts = null) {
   const h = (req && req.headers) || {};
-  const cfIp = String(h['cf-connecting-ip'] || '').trim();
-  if (cfIp) return 'cf:' + cfIp.slice(0, 128);
-  const tsUser = String(h['tailscale-user-login'] || '').trim();
-  if (tsUser) return 'ts:' + tsUser.slice(0, 128);
-  const xff = String(h['x-forwarded-for'] || '').trim();
-  if (xff) {
-    const first = xff.split(',')[0].trim();
-    if (first) return 'xff:' + first.slice(0, 128);
+  const tunnelMode = opts && typeof opts.tunnelMode === 'string' ? opts.tunnelMode : null;
+  // When tunnelMode is explicitly provided by the server, only trust proxy headers
+  // emitted by the active tunnel so remote attackers cannot spoof them.
+  if (tunnelMode === null || tunnelMode === 'cloudflare') {
+    const cfIp = String(h['cf-connecting-ip'] || '').trim();
+    if (cfIp) return 'cf:' + cfIp.slice(0, 128);
+  }
+  if (tunnelMode === null) {
+    const tsUser = String(h['tailscale-user-login'] || '').trim();
+    if (tsUser) return 'ts:' + tsUser.slice(0, 128);
+  }
+  if (tunnelMode === null || tunnelMode !== 'none') {
+    const xff = String(h['x-forwarded-for'] || '').trim();
+    if (xff) {
+      const hops = xff.split(',').map(s => s.trim()).filter(Boolean);
+      // Behind a single trusted tunnel/reverse proxy, the proxy appends the real peer IP
+      // on the right; using the rightmost hop resists leftmost X-Forwarded-For spoofing.
+      const hop = tunnelMode === null ? hops[0] : hops[hops.length - 1];
+      if (hop) return 'xff:' + hop.slice(0, 128);
+    }
   }
   const sock = String(req?.socket?.remoteAddress || 'unknown').trim();
   return 'ip:' + sock.slice(0, 128);
@@ -496,7 +682,19 @@ function createRateLimiter({ windowMs = 60000, maxPerKey = 20, maxGlobal = 60, m
     return { allowed: true, retryAfterSec: 0 };
   }
 
-  return { check, record, consume, prune, _size: () => buckets.size };
+  function checkKeyOnly(key, now = Date.now()) {
+    const k = String(key || 'unknown');
+    const cutoff = now - windowMs;
+    const arr = buckets.get(k);
+    if (arr) {
+      pruneHits(arr, cutoff);
+      if (!arr.length) buckets.delete(k);
+    }
+    const keyRetry = retryAfterFor(buckets.get(k), now, maxPerKey);
+    return { allowed: keyRetry === 0, retryAfterSec: keyRetry };
+  }
+
+  return { check, checkKeyOnly, record, consume, prune, _size: () => buckets.size };
 }
 
 // ---------------------------------------------------------------------------
@@ -636,6 +834,8 @@ function validatePresetEntry(name, argv) {
 module.exports = {
   HttpError,
   ScopeError,
+  getWin32CurrentUserSid,
+  tightenWin32Acl,
   sha256hex,
   sha256Buf,
   safeEqual,
@@ -643,6 +843,8 @@ module.exports = {
   SENSITIVE_EXTS,
   SENSITIVE_BASENAMES,
   isSensitiveRelPath,
+  parseIgnorePatterns,
+  matchIgnoreRules,
   hasGitInternalSegment,
   realpathOrAncestor,
   resolveCanonicalPath,

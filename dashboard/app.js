@@ -1078,7 +1078,7 @@ function openRevertModal(id){
         if (canPartial && !e.reverted) {
           return '<label class="revert-entry-item">' +
             '<span class="revert-entry-left">' +
-            '<input type="checkbox" data-revert-idx="' + esc(e.index) + '" checked onchange="updateRevertModalSelectionState()">' +
+            '<input type="checkbox" data-revert-idx="' + esc(e.index) + '" checked>' +
             '<span class="revert-entry-path" title="' + esc(displayPath) + '">' + esc(displayPath) + '</span>' +
             '</span>' + badgeText + '</label>';
         }
@@ -1090,6 +1090,13 @@ function openRevertModal(id){
     }
   }
   if (canPartial) updateRevertModalSelectionState();
+
+  if (listEl && !listEl._revertChangeBound) {
+    listEl._revertChangeBound = true;
+    listEl.addEventListener('change', (ev) => {
+      if (ev.target && ev.target.matches('input[data-revert-idx]')) updateRevertModalSelectionState();
+    });
+  }
 
   if (overlay) overlay.style.display = 'flex';
   syncBodyScrollLock();
@@ -3998,6 +4005,150 @@ async function decideOAuth(decision, btn){
   }
 }
 
+let prevPendingToolKey = '';
+function renderPendingToolApprovals(d){
+  const ov = document.getElementById('toolApprovalOverlay');
+  if (!ov) return;
+  const list = Array.isArray(d && d.pendingToolApprovals) ? d.pendingToolApprovals : [];
+  if (!list.length) {
+    ov.style.display = 'none';
+    prevPendingToolKey = '';
+    return;
+  }
+  const item = list[0];
+  const key = item.id + '|' + list.length;
+  const timerEl = document.getElementById('toolPopTimer');
+  if (timerEl) {
+    timerEl.textContent = 'Expires in ~' + (item.remainingSec ?? 0) + 's' + (list.length > 1 ? ' · +' + (list.length - 1) + ' queued' : '');
+  }
+  if (key !== prevPendingToolKey) {
+    prevPendingToolKey = key;
+    const nm = document.getElementById('toolPopName');
+    const src = document.getElementById('toolPopSource');
+    const sum = document.getElementById('toolPopSummary');
+    const argsEl = document.getElementById('toolPopArgs');
+    if (nm) nm.textContent = item.tool || '';
+    if (src) src.textContent = '(' + (item.source || 'MCP') + ' · ' + (item.scope || 'mcp') + ')';
+    if (sum) sum.textContent = item.summary || item.tool || '';
+    if (argsEl) argsEl.textContent = item.argsPreview || '{}';
+    const yesBtn = document.getElementById('toolPopYes');
+    const noBtn = document.getElementById('toolPopNo');
+    if (yesBtn) { yesBtn.dataset.approvalId = item.id; yesBtn.disabled = false; }
+    if (noBtn) { noBtn.dataset.approvalId = item.id; noBtn.disabled = false; }
+  }
+  ov.style.display = 'flex';
+}
+async function decideToolApproval(decision, btn){
+  const id = btn && btn.dataset ? btn.dataset.approvalId : '';
+  if (!id) return;
+  const yesBtn = document.getElementById('toolPopYes');
+  const noBtn = document.getElementById('toolPopNo');
+  if (yesBtn) yesBtn.disabled = true;
+  if (noBtn) noBtn.disabled = true;
+  try {
+    await fetch('/api/approvals/decide', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Easy-Mcp-Admin': ADMIN },
+      body: JSON.stringify({ id, decision })
+    });
+    prevPendingToolKey = '';
+    await tick();
+  } catch (e) {
+    if (yesBtn) yesBtn.disabled = false;
+    if (noBtn) noBtn.disabled = false;
+  }
+}
+
+let prevEphemeralKey = '';
+function renderHardeningControls(d){
+  const cw = document.getElementById('confirmWritesToggle');
+  if (cw) cw.checked = !!d.confirmWrites;
+  const al = document.getElementById('auditLogToggle');
+  if (al) al.checked = !!d.auditLogEnabled;
+  const ti = document.getElementById('tunnelIdleSelect');
+  if (ti && document.activeElement !== ti) ti.value = String(d.tunnelIdleMinutes || 0);
+  const pi = document.getElementById('projectIgnoreStatus');
+  if (pi) {
+    const info = d.projectIgnore || { active: false, count: 0 };
+    pi.textContent = info.active ? ('.easy-mcpignore: ' + info.count + ' rule' + (info.count === 1 ? '' : 's')) : '.easy-mcpignore: none';
+  }
+  const list = Array.isArray(d.ephemeralTokens) ? d.ephemeralTokens : [];
+  const meta = document.getElementById('ephemeralTokensMeta');
+  if (meta) meta.textContent = list.length + ' active';
+  const eKey = JSON.stringify(list.map(t => [t.id, t.useCount, Math.floor((t.remainingSec || 0) / 30)]));
+  if (eKey !== prevEphemeralKey) {
+    prevEphemeralKey = eKey;
+    const host = document.getElementById('ephemeralTokensList');
+    if (host) {
+      if (!list.length) {
+        host.innerHTML = '<div class="muted" style="font-size:11.5px;">No active ephemeral tokens.</div>';
+      } else {
+        host.innerHTML = list.map(t => {
+          const mins = Math.max(1, Math.ceil((t.remainingSec || 0) / 60));
+          return '<div class="key-row" style="margin-bottom:6px;">' +
+            '<div class="key-main"><div class="key-name">' + esc(t.label) + ' <span class="pill info">' + esc(t.scope) + '</span></div>' +
+            '<div class="muted mono" style="font-size:10.5px;">~' + mins + 'm left · ' + Number(t.useCount || 0) + ' uses</div></div>' +
+            '<button type="button" class="btn btn-danger-ghost" style="padding:4px 9px;font-size:11px;" data-revoke-ephemeral="' + esc(t.id) + '">Revoke</button>' +
+            '</div>';
+        }).join('');
+      }
+      if (!host._ephClickBound) {
+        host._ephClickBound = true;
+        host.addEventListener('click', (ev) => {
+          const b = ev.target && ev.target.closest('button[data-revoke-ephemeral]');
+          if (b) revokeEphemeralToken(b.getAttribute('data-revoke-ephemeral'), b);
+        });
+      }
+    }
+  }
+}
+
+async function mintEphemeralToken(btn){
+  const label = (document.getElementById('ephLabelInput')?.value || '').trim();
+  const scope = document.getElementById('ephScopeSelect')?.value || 'mcp:read';
+  const ttlMinutes = Number(document.getElementById('ephTtlSelect')?.value || 60);
+  const msg = document.getElementById('ephFormMsg');
+  const box = document.getElementById('ephNewTokenBox');
+  const valEl = document.getElementById('ephNewTokenValue');
+  if (msg) { msg.textContent = ''; msg.style.color = ''; }
+  if (btn) btn.disabled = true;
+  try {
+    const res = await fetch('/api/ephemeral-tokens/create', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Easy-Mcp-Admin': ADMIN },
+      body: JSON.stringify({ label, scope, ttlMinutes })
+    });
+    const out = await res.json();
+    if (!res.ok || !out.success) {
+      if (msg) { msg.textContent = out.error || 'Failed to mint token'; msg.style.color = 'var(--err)'; }
+    } else {
+      if (valEl) valEl.value = out.token || '';
+      if (box) box.style.display = 'flex';
+      if (msg) { msg.textContent = 'Copy this token now — only its SHA-256 hash is kept in RAM.'; msg.style.color = 'var(--ok)'; }
+      prevEphemeralKey = '';
+      await tick();
+    }
+  } catch (e) {
+    if (msg) { msg.textContent = e.message || 'Network error'; msg.style.color = 'var(--err)'; }
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function revokeEphemeralToken(id, btn){
+  if (!id) return;
+  if (btn) btn.disabled = true;
+  try {
+    await fetch('/api/ephemeral-tokens/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Easy-Mcp-Admin': ADMIN },
+      body: JSON.stringify({ id })
+    });
+    prevEphemeralKey = '';
+    await tick();
+  } catch {}
+}
+
 async function setTunnel(mode){
   document.getElementById('mcpUrl').value = '(switching tunnel...)';
   const te = document.getElementById('tunError');
@@ -5554,6 +5705,8 @@ async function tick(){
 
     const pp = document.getElementById('projectPath');
     if (document.activeElement !== pp) pp.value = d.project;
+    renderHardeningControls(d);
+    renderPendingToolApprovals(d);
 
     // Recents (safe data-path attribute + click delegation; no inline JS string concat)
     const recentsSlice = d.recentProjects.slice(0, 12);

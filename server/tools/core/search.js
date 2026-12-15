@@ -312,9 +312,10 @@ const { formatBytesShort, safePrefix } = require('../shared/output');
           const lineNum = ev.data?.line_number;
           const lineText = String(ev.data?.lines?.text ?? '').replace(/\r?\n$/, '');
           if (!rawPath || !Number.isInteger(lineNum)) continue;
-          const rel = pathGuard.relOf(path.resolve(projectRoot, rawPath));
+          const absHit = path.resolve(projectRoot, rawPath);
+          const rel = pathGuard.relOf(absHit);
           if (hasSkippedDirSegment(rel)) continue;
-          if (protectSecrets && isSensitiveRelPath(rel)) {
+          if (protectSecrets && (isSensitiveRelPath(rel) || pathGuard.isSensitivePath(absHit))) {
             skippedSecretFiles.add(rel);
             continue;
           }
@@ -599,7 +600,7 @@ const tools = [
         for (const f of files) {
           if (Date.now() > SEARCH_DEADLINE_MS) { timedOut = true; break; }
           const rel = deps.pathGuard.relOf(f);
-          if (protectSecrets && (isDir ? isSensitiveRelPath(rel) : deps.pathGuard.isSensitivePath(f))) {
+          if (protectSecrets && (isSensitiveRelPath(rel) || deps.pathGuard.isSensitivePath(f))) {
             skippedSecrets++;
             continue;
           }
