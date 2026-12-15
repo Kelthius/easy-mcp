@@ -269,7 +269,10 @@ function createApprovalGate({ timeoutMs = 120000, maxPending = 20, onChange = nu
       const timer = setTimeout(() => {
         finish({ approved: false, reason: 'Approval timed out waiting for user confirmation in Easy MCP dashboard' });
       }, timeoutMs);
-      if (typeof timer.unref === 'function') timer.unref();
+      // Deliberately ref'd: the approval timeout may be the only handle
+      // keeping the awaited requestApproval() Promise (and its MCP request)
+      // alive while the human decides. Unref-ing it lets Node 18/20/22 drain
+      // the event loop and cancel the in-flight tool call.
 
       let cleanupSignal = null;
       if (signal) {

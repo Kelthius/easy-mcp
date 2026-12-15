@@ -152,10 +152,21 @@ function hasGitInternalSegment(relPosix) {
 // Path jail & Secret Guard factory
 // ---------------------------------------------------------------------------
 
+function nativeRealpathSync(p) {
+  // On win32, fs.realpathSync keeps 8.3 short names (e.g. RUNNER~1 under
+  // os.tmpdir() on GitHub Actions) while fs.realpathSync.native expands them
+  // to long names. Mixing the two makes realpathOrAncestor() and
+  // resolveCanonicalPath() disagree, so isOutsideRoot() falsely rejects
+  // in-jail files. Always use the native variant on Windows.
+  return (process.platform === 'win32' && typeof fs.realpathSync.native === 'function')
+    ? fs.realpathSync.native(p)
+    : fs.realpathSync(p);
+}
+
 function realpathOrAncestor(abs) {
   let cur = abs;
   for (;;) {
-    try { return fs.realpathSync(cur); } catch {}
+    try { return nativeRealpathSync(cur); } catch {}
     const parent = path.dirname(cur);
     if (parent === cur) return cur;
     cur = parent;
@@ -168,7 +179,7 @@ function realpathOrAncestor(abs) {
  * smuggle writes outside the folder jail.
  */
 function resolveCanonicalPath(absPath) {
-  try { return fs.realpathSync(absPath); } catch {}
+  try { return nativeRealpathSync(absPath); } catch {}
   let parsed = path.parse(absPath);
   let cur = parsed.root;
   let queue = absPath.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
@@ -195,7 +206,7 @@ function resolveCanonicalPath(absPath) {
       const rSegs = resolved.slice(parsed.root.length).split(/[\\/]+/).filter(Boolean);
       queue = [...rSegs, ...queue];
     } else if (process.platform === 'win32' && typeof fs.realpathSync.native === 'function') {
-      try { cur = fs.realpathSync.native(next); } catch { cur = next; }
+      try { cur = nativeRealpathSync(next); } catch { cur = next; }
     } else {
       cur = next;
     }
@@ -846,6 +857,7 @@ module.exports = {
   parseIgnorePatterns,
   matchIgnoreRules,
   hasGitInternalSegment,
+  nativeRealpathSync,
   realpathOrAncestor,
   resolveCanonicalPath,
   isOutsideRoot,

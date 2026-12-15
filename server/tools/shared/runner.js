@@ -40,7 +40,11 @@ function sleepAbortable(ms, signal) {
       }
       resolve(true);
     }, delay);
-    if (typeof timer.unref === 'function') timer.unref();
+    // Deliberately ref'd: this timer resolves an awaited Promise (e.g. batch
+    // sub-call pacing via waitForBatchSubcallSlot). Calling timer.unref()
+    // here lets Node 18/20/22 drain the event loop and cancel the awaiting
+    // test/tool with "Promise resolution is still pending but the event loop
+    // has already resolved" (cancelledByParent) in CI.
     if (signal) {
       signal.addEventListener('abort', onAbort, { once: true });
     }
@@ -329,7 +333,8 @@ function createProcessRunner({
         resolve(job);
       };
       const timer = setTimeout(settleOk, 250);
-      if (typeof timer.unref === 'function') timer.unref();
+      // Deliberately ref'd: resolves the awaited startJob() Promise when the
+      // child stays alive; unref-ing it can drain the event loop mid-call.
 
       child.on('close', code => {
         releaseShellRun(runId);
@@ -520,7 +525,8 @@ function createProcessRunner({
           try { child.stderr?.destroy(); } catch {}
           done({ exitCode: -1, output: out.trim() });
         }, 2500);
-        forceTimer.unref();
+        // Deliberately ref'd: this force-settle timer may be the only handle
+        // keeping the awaited command Promise alive after the main timeout.
       }, timeoutMs);
       const effDetachMs = clampDetachAfterMs(detachAfterMs);
       if (effDetachMs > 0 && effDetachMs < timeoutMs) {
@@ -539,7 +545,7 @@ function createProcessRunner({
           const partial = (detachedJob ? detachedJob.log : out).trim();
           done({ exitCode: null, detached: true, jobId: job.id, pid: job.pid, output: partial }, { keepTimer: keepTimeoutAfterDetach });
         }, effDetachMs);
-        if (typeof detachTimer.unref === 'function') detachTimer.unref();
+        // Deliberately ref'd: the detach timer resolves the awaited command Promise.
       }
       if (signal) {
         onAbort = () => {
@@ -830,7 +836,8 @@ function createProcessRunner({
           try { child.stderr?.destroy(); } catch {}
           done({ exitCode: -1, output: out.trim() });
         }, 2500);
-        forceTimer.unref();
+        // Deliberately ref'd: this force-settle timer may be the only handle
+        // keeping the awaited preset Promise alive after the main timeout.
       }, timeoutMs);
       const effDetachMs = clampDetachAfterMs(detachAfterMs);
       if (effDetachMs > 0 && effDetachMs < timeoutMs) {
@@ -849,7 +856,7 @@ function createProcessRunner({
           const partial = (detachedJob ? detachedJob.log : out).trim();
           done({ exitCode: null, detached: true, jobId: job.id, pid: job.pid, output: partial }, { keepTimer: keepTimeoutAfterDetach });
         }, effDetachMs);
-        if (typeof detachTimer.unref === 'function') detachTimer.unref();
+        // Deliberately ref'd: the detach timer resolves the awaited preset Promise.
       }
       if (signal) {
         onAbort = () => {

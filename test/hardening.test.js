@@ -13,7 +13,11 @@ const {
   parseIgnorePatterns,
   matchIgnoreRules,
   getClientRateKey,
-  createRateLimiter
+  createRateLimiter,
+  nativeRealpathSync,
+  realpathOrAncestor,
+  resolveCanonicalPath,
+  isOutsideRoot
 } = require('../server/security');
 const { createProfileManager } = require('../server/profiles');
 const {
@@ -88,6 +92,40 @@ async function startServer(t, { workDir, extraArgs = [], extraEnv = {} } = {}) {
   assert.ok(adminSecret, 'Dashboard should expose admin secret on loopback');
   return { baseUrl, homeDir, projDir, masterToken, adminSecret, html, headers };
 }
+
+test('canonical path helpers agree on project roots (Windows 8.3 short-path regression)', (t) => {
+  // Regression: on Windows CI, os.tmpdir() can be an 8.3 short path
+  // (C:\Users\RUNNER~1\...). realpathOrAncestor() used fs.realpathSync
+  // (keeps RUNNER~1) while resolveCanonicalPath() used realpathSync.native
+  // (expands to runneradmin), so isOutsideRoot() falsely rejected every
+  // in-jail tmp file. Both helpers must now produce identical roots.
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-canon-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'hello\n');
+
+  const rootA = realpathOrAncestor(dir);
+  const rootB = resolveCanonicalPath(dir);
+  assert.equal(rootB, rootA);
+  assert.equal(nativeRealpathSync(dir), rootA);
+  assert.equal(isOutsideRoot(rootA, rootB), false);
+
+  const fileAbs = path.join(dir, 'a.txt');
+  assert.equal(resolveCanonicalPath(fileAbs), nativeRealpathSync(fileAbs));
+  assert.equal(isOutsideRoot(rootA, resolveCanonicalPath(fileAbs)), false);
+
+  // Non-existent nested path: ancestor resolution must still stay in-jail.
+  const nested = path.join(dir, 'not-yet', 'deep.txt');
+  assert.equal(isOutsideRoot(rootA, resolveCanonicalPath(nested)), false);
+
+  // Guard-level check: resolving an in-root file must not throw.
+  const guard = createPathGuard({
+    getProjectRoot: () => dir,
+    isSkipJail: () => false,
+    isDisableShell: () => true,
+    isProtectSecrets: () => true
+  });
+  assert.doesNotThrow(() => guard.resolveInProject('a.txt'));
+});
 
 test('hardening unit: .easy-mcpignore rules, tunnel-aware rate keys, bare interpreter guard, and idle watchdog', (t) => {
   // 1. .easy-mcpignore parsing & matching

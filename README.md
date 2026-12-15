@@ -1,8 +1,15 @@
 # Easy MCP (Hardened Fork)
 
+[![CI](https://github.com/Kelthius/easy-mcp/actions/workflows/ci.yml/badge.svg?query=branch%3Ahardened)](https://github.com/Kelthius/easy-mcp/actions/workflows/ci.yml?query=branch%3Ahardened)
+[![Node >= 18](https://img.shields.io/badge/Node-%3E%3D%2018-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
+[![Zero Dependencies](https://img.shields.io/badge/Dependencies-0-brightgreen)](#)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 **Connect a single local project folder to web AI clients over official Model Context Protocol (MCP) — zero dependencies, hardened by default, with a local-only control dashboard.**
 
 > Hardened fork of [`doc-shashank/easy-mcp`](https://github.com/doc-shashank/easy-mcp) (branched from `v2.7.1`, commit `f95e763`), preserving 100% MCP client compatibility while closing audit-identified security gaps and adding enterprise-grade local guardrails.
+
+> **New here? Follow the [10-minute step-by-step Tutorial](docs/TUTORIAL.md)** — local-only first run, `.easy-mcpignore`, client setup, approval gate, safe testing, and troubleshooting.
 
 ---
 
@@ -26,6 +33,21 @@ This hardened fork keeps upstream's zero-dependency Node.js architecture and 39-
 | **CLI Sandbox Guard** | 14-shell basename denylist | Symlink-resolved denylist (`28` shells/hosts) **+ bare scripting interpreter guard** (`python`/`node`/`perl`/`ruby`/`php`/`awk`) + Windows `.cmd` delimiter quoting |
 | **Tunnel Hygiene** | Unpinned `cloudflared` latest; stays open indefinitely | GitHub redirect host allowlist + `tar`-slip inspection + optional `EASY_MCP_CLOUDFLARED_VERSION`/`SHA256` pinning + **Tunnel Idle Auto-Stop** (`--tunnel-idle-minutes`) |
 | **Audit Trail** | RAM-only call history | Optional rotated, redacted **JSONL audit log** (`--audit-log` → `~/.easy-mcp/audit.jsonl`) |
+
+---
+
+## Client Compatibility Matrix
+
+| Client | Auth method | Recommended link mode |
+|---|---|---|
+| **Claude Web** | OAuth 2.1 (6-char code match) | Cloudflare Quick Tunnel — bare `/mcp` URL, no token in URL |
+| **ChatGPT** | OAuth 2.1 (6-char code match) | Cloudflare Quick Tunnel — bare `/mcp` URL, no token in URL |
+| **Gemini Web** | OAuth 2.1 (6-char code match) | Cloudflare Quick Tunnel — bare `/mcp` URL, no token in URL |
+| **Antigravity** | Scoped ephemeral token (`Authorization: Bearer`) | Local loopback (`--no-tunnel`) or tunnel when remote |
+| **Gemini CLI** | Scoped ephemeral token (`Authorization: Bearer`) | Local loopback (`http://127.0.0.1:9494/mcp`) |
+| **Cursor** | Scoped ephemeral token (`Authorization: Bearer`) | Local loopback or tunnel (`mcpServers` JSON in Tutorial Step 3) |
+
+See [docs/TUTORIAL.md](docs/TUTORIAL.md) Step 3 for concrete per-client setup, including the OAuth verification-code flow and ready-to-paste JSON snippets.
 
 ---
 
@@ -105,6 +127,7 @@ When running Easy MCP, the **only** possible outbound network connections are:
 
 | Document | Contents |
 |---|---|
+| [docs/TUTORIAL.md](docs/TUTORIAL.md) | Complete hands-on tutorial: install, local-only run, `.easy-mcpignore`, all client setups, approval gate, safe testing, production hygiene, troubleshooting |
 | [docs/SECURITY.md](docs/SECURITY.md) | Complete threat model, auth flows, defense-in-depth architecture, and egress audit |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System diagram, request lifecycle, module map, and `~/.easy-mcp/` storage model |
 | [docs/CLI_OPTIONS.md](docs/CLI_OPTIONS.md) | Complete CLI flags and environment variables reference |
@@ -119,7 +142,7 @@ When running Easy MCP, the **only** possible outbound network connections are:
 ## Testing
 
 ```bash
-node --test test/*.test.js
+node --test --test-concurrency=2 test/*.test.js
 ```
 
 All security hardening features are covered by [test/hardening.test.js](test/hardening.test.js) alongside the full upstream regression suite.

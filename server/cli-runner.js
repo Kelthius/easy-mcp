@@ -266,7 +266,7 @@ function createCliRunner({
           session.child.removeListener('close', onClose);
           resolve(false);
         }, 1500);
-        if (typeof t.unref === 'function') t.unref();
+        // Deliberately ref'd: resolves the awaited graceful-close Promise.
         session.child.once('close', onClose);
       });
       if (exitedGracefully) {
@@ -487,12 +487,12 @@ function createCliRunner({
       };
 
       const maxTimer = setTimeout(() => finish({ banner: out, exited: false, exitCode: null }), maxWaitMs);
-      if (typeof maxTimer.unref === 'function') maxTimer.unref();
+      // Deliberately ref'd: resolves the awaited drainInitialBanner() Promise.
 
       const armQuiet = (ms = quietMs) => {
         if (quietTimer) clearTimeout(quietTimer);
         quietTimer = setTimeout(() => finish({ banner: out, exited: false, exitCode: null }), ms);
-        if (typeof quietTimer.unref === 'function') quietTimer.unref();
+        // Deliberately ref'd: quiet-settle timer resolves the awaited banner drain.
       };
       armQuiet(initialWaitMs);
 
@@ -515,7 +515,7 @@ function createCliRunner({
               debounceTimer = setTimeout(() => {
                 finish({ banner: stripTrailingMatchedPrompt(stripAnsi(out), promptRe), exited: false, exitCode: null, promptMatched: true });
               }, 40);
-              if (typeof debounceTimer.unref === 'function') debounceTimer.unref();
+              // Deliberately ref'd: prompt debounce resolves the awaited banner drain.
             }
             return;
           }
@@ -658,7 +658,7 @@ function createCliRunner({
             error: msg
           });
         }, effTimeout);
-        if (typeof hardTimer.unref === 'function') hardTimer.unref();
+        // Deliberately ref'd: hard timeout resolves the awaited REPL turn Promise.
 
         noOutputTimer = setTimeout(() => {
           if (!gotBytes && !session.exited) {
@@ -671,7 +671,7 @@ function createCliRunner({
             });
           }
         }, noOutputMs);
-        if (typeof noOutputTimer.unref === 'function') noOutputTimer.unref();
+        // Deliberately ref'd: no-output settle resolves the awaited REPL turn.
 
         if (signal) {
           onAbort = () => {
@@ -699,7 +699,7 @@ function createCliRunner({
               isError: false
             });
           }, idleMs);
-          if (typeof idleTimer.unref === 'function') idleTimer.unref();
+          // Deliberately ref'd: idle settle resolves the awaited REPL turn.
         };
 
         session.activeTurn = {
@@ -729,7 +729,7 @@ function createCliRunner({
                     isError: false
                   });
                 }, 40);
-                if (typeof debounceTimer.unref === 'function') debounceTimer.unref();
+                // Deliberately ref'd: prompt debounce resolves the awaited REPL turn.
               }
               return;
             }
@@ -906,7 +906,7 @@ function createCliRunner({
           try { child.stderr?.destroy(); } catch {}
           done({ exitCode: -1, output: out.trim() });
         }, 2500);
-        if (typeof forceTimer.unref === 'function') forceTimer.unref();
+        // Deliberately ref'd: resolves the awaited CLI oneshot Promise.
       }, effTimeout);
 
       if (effDetach > 0 && effDetach < effTimeout && typeof promoteChildToJob === 'function') {
@@ -921,7 +921,7 @@ function createCliRunner({
           if (typeof timer.unref === 'function') timer.unref();
           done({ exitCode: null, detached: true, jobId: job.id, pid: job.pid, output: out.trim() }, { keepTimer: true });
         }, effDetach);
-        if (typeof detachTimer.unref === 'function') detachTimer.unref();
+        // Deliberately ref'd: detach timer resolves the awaited CLI oneshot.
       }
 
       if (signal) {
@@ -1112,7 +1112,7 @@ function createCliRunner({
           if (probeTimer) clearTimeout(probeTimer);
           if (!promptDebounce) {
             promptDebounce = setTimeout(() => promoteToRepl('prompt'), 40);
-            if (typeof promptDebounce.unref === 'function') promptDebounce.unref();
+            // Deliberately ref'd: prompt debounce resolves the awaited auto-probe.
           }
         }
       };
@@ -1166,7 +1166,7 @@ function createCliRunner({
           try { child.stderr?.destroy(); } catch {}
           finish({ promoted: false, mode: 'oneshot', exitCode: -1, output: out.trim() });
         }, 2500);
-        if (typeof forceTimer.unref === 'function') forceTimer.unref();
+        // Deliberately ref'd: resolves the awaited auto-probe oneshot Promise.
       }, effTimeout);
 
       probeTimer = setTimeout(() => {
@@ -1193,10 +1193,10 @@ function createCliRunner({
             if (typeof hardTimer.unref === 'function') hardTimer.unref();
             finish({ promoted: false, mode: 'oneshot', exitCode: null, detached: true, jobId: job.id, pid: job.pid, output: out.trim() }, { keepTimer: true, keepListeners: true });
           }, remainingDetach);
-          if (typeof detachTimer.unref === 'function') detachTimer.unref();
+          // Deliberately ref'd: detach timer resolves the awaited auto-probe.
         }
       }, probeMs);
-      if (typeof probeTimer.unref === 'function') probeTimer.unref();
+      // Deliberately ref'd: probe timer resolves the awaited auto-mode decision.
 
       if (signal) {
         onAbort = () => {

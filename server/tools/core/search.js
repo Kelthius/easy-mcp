@@ -66,7 +66,7 @@ const { formatBytesShort, safePrefix } = require('../shared/output');
           try { child.stdout?.destroy(); } catch {}
           done({ exitCode: -1, stdout: Buffer.concat(chunks, totalBytes).toString('utf8'), timedOut: true, cappedBuf });
         }, 1500);
-        forceTimer.unref();
+        // Deliberately ref'd: resolves the awaited search-process Promise.
       }, timeoutMs);
       child.on('close', (code) => done({ exitCode: code, stdout: Buffer.concat(chunks, totalBytes).toString('utf8'), timedOut: didTimeout, cappedBuf }));
       child.on('error', () => done({ exitCode: -1, stdout: '', timedOut: false, cappedBuf: false, spawnErr: true }));
@@ -253,6 +253,24 @@ const { formatBytesShort, safePrefix } = require('../shared/output');
       return fileRe ? (fileRe.test(rel) || fileRe.test(name)) : rel.toLowerCase().includes(fileNeedle);
     };
 
+    // ripgrep (--no-require-git) and the JS walker both honor .gitignore,
+    // but git-grep honors it only inside a real repo. Load the project-root
+    // matcher once so every backend filters identically even without .git.
+    const gitignoreMatcher = deps.fs && typeof deps.fs.loadGitignoreMatcherAsync === 'function'
+      ? await deps.fs.loadGitignoreMatcherAsync(pathGuard.realpathOrAncestor(projectRoot))
+      : null;
+    const isGitignored = (rel) => {
+      if (!gitignoreMatcher) return false;
+      const clean = String(rel || '').replace(/\\/g, '/').replace(/^\.\//, '');
+      if (!clean || clean === '.') return false;
+      const parts = clean.split('/');
+      // Directory match prunes the whole subtree, like git itself.
+      for (let i = 1; i < parts.length; i++) {
+        if (gitignoreMatcher(parts.slice(0, i).join('/'), true)) return true;
+      }
+      return gitignoreMatcher(clean, false);
+    };
+
     const cleanTarget = String(targetRel || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
     const targetSegments = new Set(cleanTarget && cleanTarget !== '.' ? cleanTarget.split('/').filter(Boolean) : []);
 
@@ -315,6 +333,7 @@ const { formatBytesShort, safePrefix } = require('../shared/output');
           const absHit = path.resolve(projectRoot, rawPath);
           const rel = pathGuard.relOf(absHit);
           if (hasSkippedDirSegment(rel)) continue;
+          if (isGitignored(rel)) continue;
           if (protectSecrets && (isSensitiveRelPath(rel) || pathGuard.isSensitivePath(absHit))) {
             skippedSecretFiles.add(rel);
             continue;
@@ -395,6 +414,7 @@ const { formatBytesShort, safePrefix } = require('../shared/output');
             const absHit = path.resolve(repoRoot, rawPath);
             const rel = pathGuard.relOf(absHit);
             if (hasSkippedDirSegment(rel)) continue;
+            if (isGitignored(rel)) continue;
             if (protectSecrets && (isSensitiveRelPath(rel) || isSensitiveRelPath(rawPath) || pathGuard.isSensitivePath(absHit))) {
               skippedSecretFiles.add(rel);
               continue;
