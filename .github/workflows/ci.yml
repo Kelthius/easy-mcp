@@ -37,4 +37,4 @@ jobs:
       - name: Run full test suite
         # --test-concurrency=2 avoids CPU-starvation timeouts on 2-core
         # GitHub-hosted runners while still exercising batch pacing timers.
-        run: node --test --test-concurrency=2 test/*.test.js
+        run: node --test --test-concurrency=2
