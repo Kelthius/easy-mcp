@@ -370,11 +370,17 @@ test('Phase 3: live server /api/profiles/* routes, MCP initialize instructions, 
     stdio: 'ignore'
   });
 
-  t.after(() => {
-    try { child.kill(); } catch {}
-    fs.rmSync(dirA, { recursive: true, force: true });
-    fs.rmSync(dirB, { recursive: true, force: true });
-    fs.rmSync(home, { recursive: true, force: true });
+  t.after(async () => {
+    try {
+      if (child.exitCode === null && child.signalCode === null) {
+        const exited = new Promise((resolve) => child.once('exit', resolve));
+        child.kill();
+        await Promise.race([exited, new Promise((r) => setTimeout(r, 500))]);
+      }
+    } catch {}
+    for (const p of [dirA, dirB, home]) {
+      try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
   });
 
   const html = await waitForServer(baseUrl);

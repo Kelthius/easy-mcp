@@ -897,9 +897,9 @@ test('live server supports /api/events SSE push, running batch step status, gran
       await new Promise(r => setTimeout(r, 300));
       if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
     }
-    fs.rmSync(homeDir, { recursive: true, force: true });
-    fs.rmSync(workDir, { recursive: true, force: true });
-    fs.rmSync(binDir, { recursive: true, force: true });
+    for (const p of [homeDir, workDir, binDir]) {
+      try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
   });
 
   const baseUrl = `http://127.0.0.1:${port}`;

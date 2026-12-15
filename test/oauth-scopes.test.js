@@ -152,8 +152,9 @@ test('live server enforces 4-tier OAuth scopes, SSE scope binding, dashboard gat
   const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-home-'));
   const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-work-'));
   t.after(() => {
-    fs.rmSync(homeDir, { recursive: true, force: true });
-    fs.rmSync(workDir, { recursive: true, force: true });
+    for (const p of [homeDir, workDir]) {
+      try { fs.rmSync(p, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }); } catch {}
+    }
   });
 
   fs.writeFileSync(path.join(workDir, 'hello.txt'), 'world\n');
