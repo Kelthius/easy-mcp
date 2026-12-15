@@ -252,6 +252,9 @@ test('live server hardening: strict CSP, zero Google Fonts, query-token disabled
   // 1. Strict CSP & zero Google Fonts in dashboard HTML
   const csp = srv.headers.get('content-security-policy') || '';
   assert.match(csp, /script-src-elem 'self'/);
+  // The dashboard still uses ~100 inline on*="" handlers; without this the
+  // default-src fallback blocks every button in real browsers.
+  assert.match(csp, /script-src-attr 'unsafe-inline'/);
   assert.match(csp, /object-src 'none'/);
   assert.match(csp, /frame-ancestors 'none'/);
   assert.doesNotMatch(srv.html, /fonts\.googleapis\.com|fonts\.gstatic\.com/);

@@ -217,12 +217,19 @@ const ALWAYS_CONFIRM_TOOLS = new Set([
   'execute', 'fetch_url'
 ]);
 
-function requiresApprovalForCall(toolName, toolArgs, toolMeta = null) {
+function requiresApprovalForCall(toolName, toolArgs, toolMeta = null, lookupMeta = null) {
   const name = String(toolName || '');
   if (ALWAYS_CONFIRM_TOOLS.has(name)) return true;
-  if (toolMeta && (toolMeta.write || toolMeta.shell || toolMeta.profileExec)) return true;
+  if (toolMeta && (toolMeta.write || toolMeta.shell || toolMeta.preset || toolMeta.profileExec)) return true;
   if (name === 'batch' && toolArgs && Array.isArray(toolArgs.calls)) {
-    return toolArgs.calls.some(c => c && requiresApprovalForCall(c.tool, c.arguments, null));
+    // Resolve each sub-call's metadata so profile-exec tools (cargo_*, dotnet_*,
+    // npm scripts, ...) nested inside a batch cannot skip the approval gate.
+    return toolArgs.calls.some(c => c && requiresApprovalForCall(
+      c.tool,
+      c.arguments,
+      typeof lookupMeta === 'function' ? lookupMeta(c.tool) : null,
+      lookupMeta
+    ));
   }
   return false;
 }

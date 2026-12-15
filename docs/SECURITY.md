@@ -51,7 +51,7 @@ Easy MCP connects a remote or local AI assistant to **one local project director
 - **Per-process admin secret:** Every `/api/*` call requires `X-Easy-Mcp-Admin: <256-bit random hex>`, injected only into loopback-served HTML.
 - **Browser-to-localhost protections:** Rejects `Access-Control-Request-Private-Network: true`, enforces `Host` allowlist (`hostAllowed`), blocks cross-site non-GET requests (`Sec-Fetch-Site: cross-site`), and does **not** emit CORS headers on admin routes.
 - **Content Security Policy:** Dashboard HTML serves:
-  `default-src 'self'; script-src-elem 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
+  `default-src 'self'; script-src-elem 'self'; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`
 - **No external assets:** Google Fonts `<link>` tags have been removed; the dashboard makes zero third-party network requests.
 
 ---

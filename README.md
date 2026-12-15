@@ -21,7 +21,7 @@ This hardened fork keeps upstream's zero-dependency Node.js architecture and 39-
 
 | Security / Reliability Layer | Upstream `v2.7.1` | Hardened Fork (`hardened`) |
 |---|---|---|
-| **Dashboard CSP** | `frame-ancestors 'none'` only | Strict `default-src 'self'; script-src-elem 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` |
+| **Dashboard CSP** | `frame-ancestors 'none'` only | Strict `default-src 'self'; script-src-elem 'self'; script-src-attr 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` |
 | **External Phone-Home** | GitHub update check every launch + Google Fonts on dashboard | **Zero silent network calls**: Google Fonts removed; update check opt-in (`--check-updates`) |
 | **URL Query Token (`?token=`)** | Accepted on all routes | **Disabled by default** (`--allow-query-token` opt-in; RAM-only SSE session tokens unaffected) |
 | **Scoped Ephemeral Tokens** | Permanent master token or OAuth 2.1 | One-click **TTL-expiring, scoped tokens** (`mcp:read`, `mcp:write`, `mcp`), stored as SHA-256 hashes in RAM only |

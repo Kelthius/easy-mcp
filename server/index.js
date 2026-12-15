@@ -1520,7 +1520,7 @@ async function handleRpc(msg, sessionId, source, userAgent, authCtx, signal = nu
           lastMcpActivityAt = Date.now();
           if (CONFIRM_WRITES) {
             const toolMeta = toolRegistry.TOOLS.find(t => t.name === params.name) || null;
-            if (requiresApprovalForCall(params.name, params.arguments, toolMeta)) {
+            if (requiresApprovalForCall(params.name, params.arguments, toolMeta, (n) => toolRegistry.TOOLS.find(t => t.name === n) || null)) {
               const summary = formatCallSummary(params.name, params.arguments, null);
               pushServerLog('warn', 'server', `Awaiting dashboard approval for ${params.name}: ${summary}`);
               const decision = await approvalGate.requestApproval({
@@ -1816,7 +1816,7 @@ const server = http.createServer(async (req, res) => {
         'X-Frame-Options': 'DENY',
         'X-Content-Type-Options': 'nosniff',
         'Referrer-Policy': 'no-referrer',
-        'Content-Security-Policy': "default-src 'self'; script-src-elem 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        'Content-Security-Policy': "default-src 'self'; script-src-elem 'self'; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
       });
       return res.end(DASHBOARD_HTML.replace('__EASY_MCP_ADMIN__', ADMIN_SECRET));
     }
@@ -2541,7 +2541,7 @@ const server = http.createServer(async (req, res) => {
         lastMcpActivityAt = Date.now();
         if (CONFIRM_WRITES) {
           const toolMeta = toolRegistry.TOOLS.find(t => t.name === name) || null;
-          if (requiresApprovalForCall(name, toolArgs, toolMeta)) {
+          if (requiresApprovalForCall(name, toolArgs, toolMeta, (n) => toolRegistry.TOOLS.find(t => t.name === n) || null)) {
             const summary = formatCallSummary(name, toolArgs, null);
             pushServerLog('warn', 'server', `Awaiting dashboard approval for ${name}: ${summary}`);
             const decision = await approvalGate.requestApproval({

@@ -461,11 +461,11 @@ function createToolRegistry({
         recordSnapshot: (entries, unavailableReason) => snapshots.recordCallSnapshot(id, name, entries, unavailableReason)
       };
       const { text, meta, isError, error } = await runSingleToolCore(tool, normalizedArgs, ctx, projectRoot, canonicalRoot);
-      onCallCompleted(name, !isError, Date.now() - t0, { id, ts, args: normalizedArgs, meta, result: text, error, sessionId, source, userAgent });
+      onCallCompleted(name, !isError, Date.now() - t0, { id, ts, args: normalizedArgs, meta, result: text, error, sessionId, source, userAgent, authKind: authCtx?.kind || '', scope: authCtx?.scope || '', clientId: authCtx?.clientId || '' });
       return { text, meta, isError, error };
     } catch (err) {
       const safeMsg = redactProjectRoot(err && err.message ? err.message : String(err), projectRoot, canonicalRoot);
-      onCallCompleted(name, false, Date.now() - t0, { id, ts, args: toolArgs, error: safeMsg, sessionId, source, userAgent });
+      onCallCompleted(name, false, Date.now() - t0, { id, ts, args: toolArgs, error: safeMsg, sessionId, source, userAgent, authKind: authCtx?.kind || '', scope: authCtx?.scope || '', clientId: authCtx?.clientId || '' });
       if (err instanceof ScopeError) throw err;
       throw new Error(safeMsg);
     }

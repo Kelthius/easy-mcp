@@ -7,7 +7,7 @@ Branched from [`doc-shashank/easy-mcp@f95e763`](https://github.com/doc-shashank/
 ## Security Fixes
 
 1. **Strict Dashboard Content Security Policy (`server/index.js`, `dashboard/app.js`):**
-   - Replaced `Content-Security-Policy: frame-ancestors 'none'` with `default-src 'self'; script-src-elem 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
+   - Replaced `Content-Security-Policy: frame-ancestors 'none'` with `default-src 'self'; script-src-elem 'self'; script-src-attr 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`.
    - Replaced dynamic inline `onchange="..."` in revert modal HTML with a delegated event listener.
 2. **Eliminated Silent External Network Calls (`dashboard/index.html`, `easy-mcp.js`):**
    - Removed Google Fonts `<link>` tags from `dashboard/index.html`.
