@@ -65,8 +65,9 @@ Easy MCP connects a remote or local AI assistant to **one local project director
   - Blocks writing `.git`, `.gitmodules`, `.gitattributes` whenever shell is disabled or token lacks `mcp:shell`.
   - Redacts protected files from `git diff` and `git show` (including `HEAD:.env` and raw blob/tree SHAs).
 - **Per-Project `.easy-mcpignore`:**
-  - Any `.easy-mcpignore` file in the project root extends Secret Guard with custom glob patterns (hot-reloaded on file change, max 200 rules, max 64 KB).
+  - Any `.easy-mcpignore` file in the project root extends Secret Guard with custom glob patterns (hot-reloaded on file change, max 1,000 rules, max 256 KB, UTF-8 or UTF-16 with BOM, `[...]` classes supported, `!` exceptions not supported). If the file exists but cannot be fully applied, all AI file access is blocked and the dashboard says why.
   - Enforced uniformly across file read/write/edit/move/delete, `search_files` (ripgrep, git-grep, and JS fallback), `git diff`, and `git show`.
+  - **Read-only to the AI:** MCP file tools cannot create, edit, move, or delete `.easy-mcpignore` (`assertNotGuardConfig`); only you can, by editing it outside MCP. Shell commands are not covered by this check, so leave Shell off if you rely on these rules.
 
 ---
 
@@ -75,7 +76,8 @@ Easy MCP connects a remote or local AI assistant to **one local project director
 When enabled via CLI (`--confirm-writes`), environment (`EASY_MCP_CONFIRM_WRITES=1`), or the dashboard Security drawer:
 
 - Read-only tools (`read_file`, `search_files`, `git`, `list_directory`, etc.) continue uninterrupted.
-- Sensitive operations (`write_file`, `write_files`, `edit_file`, `edit_files`, `delete_file`, `move_file`, `create_directory`, `execute_command`, `background_job`, `run_preset`, `set_project`, `execute`, `fetch_url`, and `batch` calls containing any of these) pause up to 120 seconds and present an **Approve Once / Deny** modal in the local dashboard with redacted arguments.
+- Sensitive operations (`write_file`, `write_files`, `edit_file`, `edit_files`, `delete_file`, `move_file`, `create_directory`, `execute_command`, `background_job`, `run_preset`, `set_project`, `execute`, `fetch_url`, and `batch` calls containing any of these) pause up to 120 seconds and present an **Approve Once / Deny** modal in the local dashboard. The modal shows the complete arguments (secrets redacted, invisible characters made visible), and Approve is disabled until they have loaded.
+- While the dashboard tab is in the background, its title changes when an approval is waiting. Desktop notifications can be turned on in the Security drawer. A closed dashboard tab cannot alert you.
 - Denying, timing out, disconnecting, or restarting fails closed without modifying disk.
 
 ---

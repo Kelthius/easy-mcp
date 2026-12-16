@@ -234,6 +234,39 @@ function requiresApprovalForCall(toolName, toolArgs, toolMeta = null, lookupMeta
   return false;
 }
 
+const PREVIEW_CHARS = 600;
+const MAX_SECTIONS = 500;
+// Control, zero-width, and text-direction characters can make text look different from what runs.
+const INVISIBLE_CHARS = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\u00AD\u061C\u180E\u200B-\u200F\u2028-\u202E\u2060-\u206F\uFEFF\u{E0000}-\u{E007F}]/gu;
+
+/**
+ * Flattens tool arguments into named text sections so the approval window can show
+ * everything that will run, with real line breaks. Short values come first, so a
+ * long file body cannot push the path out of view.
+ */
+function describeArguments(args, redact) {
+  const clean = (text) => (typeof redact === 'function' ? redact(text) : text)
+    .replace(INVISIBLE_CHARS, c => `⟨U+${c.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}⟩`);
+  const sections = [];
+  const add = (name, value) => {
+    const text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+    sections.push({ name: clean(name), text: clean(text ?? String(value)) });
+  };
+  const walk = (name, value, depth) => {
+    const nested = value && typeof value === 'object' && Object.keys(value).length > 0;
+    if (!nested || depth >= 6 || sections.length >= MAX_SECTIONS) return add(name, value);
+    for (const key of Object.keys(value)) {
+      walk(Array.isArray(value) ? `${name}[${key}]` : (name ? `${name}.${key}` : key), value[key], depth + 1);
+    }
+  };
+  walk('', args ?? {}, 0);
+  const isShort = s => s.text.length <= 200 && !s.text.includes('\n');
+  return {
+    sections: [...sections.filter(isShort), ...sections.filter(s => !isShort(s))],
+    chars: sections.reduce((n, s) => n + s.text.length, 0)
+  };
+}
+
 function createApprovalGate({ timeoutMs = 120000, maxPending = 20, onChange = null, redact = null } = {}) {
   const pending = new Map(); // id -> { record, resolve, timer, cleanupSignal }
 
@@ -247,7 +280,9 @@ function createApprovalGate({ timeoutMs = 120000, maxPending = 20, onChange = nu
     let raw = '';
     try { raw = JSON.stringify(args ?? {}); } catch { raw = String(args ?? ''); }
     const clean = typeof redact === 'function' ? redact(raw) : raw;
-    return clean.slice(0, 600);
+    return clean.length > PREVIEW_CHARS
+      ? `${clean.slice(0, PREVIEW_CHARS)}\n[… ${clean.length - PREVIEW_CHARS} more characters not shown]`
+      : clean;
   }
 
   function requestApproval({ tool, args, summary = '', source = 'MCP', authCtx = null, signal = null } = {}) {
@@ -301,7 +336,7 @@ function createApprovalGate({ timeoutMs = 120000, maxPending = 20, onChange = nu
         expiresAt: new Date(expiresAt).toISOString(),
         expiresAtMs: expiresAt
       };
-      pending.set(id, { record, finish, timer, cleanupSignal });
+      pending.set(id, { record, args, finish, timer, cleanupSignal });
       notify();
     });
   }
@@ -334,13 +369,20 @@ function createApprovalGate({ timeoutMs = 120000, maxPending = 20, onChange = nu
     }));
   }
 
+  /** Complete, redacted arguments of one pending call; null when it is no longer pending. */
+  function getDetails(id) {
+    const entry = pending.get(String(id || ''));
+    if (!entry) return null;
+    return { id: entry.record.id, tool: entry.record.tool, ...describeArguments(entry.args, redact) };
+  }
+
   function denyAll(reason = 'Server restarting or shutting down') {
     for (const entry of [...pending.values()]) {
       entry.finish({ approved: false, reason });
     }
   }
 
-  return { requestApproval, decide, listPending, denyAll };
+  return { requestApproval, decide, listPending, getDetails, denyAll };
 }
 
 // ---------------------------------------------------------------------------
@@ -394,5 +436,6 @@ module.exports = {
   ALWAYS_CONFIRM_TOOLS,
   requiresApprovalForCall,
   createApprovalGate,
+  describeArguments,
   createTunnelIdleWatchdog
 };

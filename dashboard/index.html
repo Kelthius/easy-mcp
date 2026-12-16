@@ -52,6 +52,9 @@
     <div class="alert-text"><strong>⚠ SHELL EXECUTION IS ON:</strong> Connected AI clients can run arbitrary OS commands, bypassing Folder Jail, Secret Guard, and Undo Snapshots. Turn Shell off when you are done running tests or builds.</div>
     <button type="button" class="btn alert-btn" onclick="saveSetting('disableShell', true)">Turn Shell Off</button>
   </div>
+  <div class="danger-alert" id="ignoreWarn">
+    <div class="alert-text"><strong>⚠ FILE ACCESS BLOCKED:</strong> <kbd>.easy-mcpignore</kbd> cannot be applied: <span id="ignoreWarnText"></span>. AI clients cannot open any file until you fix it.</div>
+  </div>
   <div class="danger-alert warn-alert" id="secretsWarn">
     <div class="alert-text"><strong>⚠ SECRET GUARD IS OFF:</strong> AI clients can read, search, and modify <code>.env</code> files, private keys, certificates, and credentials inside your workspace.</div>
     <button type="button" class="btn alert-btn" onclick="saveSetting('protectSecrets', true)">Re-enable Secret Guard</button>
@@ -527,8 +530,12 @@
     </div>
     <div class="key-form" style="gap:10px;">
       <label class="check-pill" style="color:var(--text);font-size:12px;">
-        <input type="checkbox" id="confirmWritesToggle" onchange="saveSetting('confirmWrites', this.checked)">
+        <input type="checkbox" id="confirmWritesToggle" onchange="toggleConfirmWrites(this.checked)">
         <span>Confirm writes, shell &amp; web fetch in dashboard (prompt-injection guard)</span>
+      </label>
+      <label class="check-pill" style="color:var(--text);font-size:12px;">
+        <input type="checkbox" id="desktopAlertsToggle" onchange="setDesktopAlerts(this.checked)">
+        <span>Desktop notification when an approval is waiting <span class="muted" id="desktopAlertsNote"></span></span>
       </label>
       <label class="check-pill" style="color:var(--text);font-size:12px;">
         <input type="checkbox" id="auditLogToggle" onchange="saveSetting('auditLogEnabled', this.checked)">
@@ -765,14 +772,14 @@
 </div>
 
 <div id="toolApprovalOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.72);z-index:1200;align-items:center;justify-content:center;padding:16px;">
-  <div class="modal-card">
+  <div class="modal-card approval-card">
     <h2>Confirm Sensitive Tool Call?</h2>
     <p>An AI client requested a write, command, or external fetch while <strong>Interactive Confirmation</strong> is ON:</p>
     <div style="background:var(--input-bg);border:1px solid var(--border);border-radius:9px;padding:10px 12px;font-size:12px;margin-bottom:10px;word-break:break-all;">
       <div><strong>Tool:</strong> <code id="toolPopName">—</code> <span class="muted" id="toolPopSource"></span></div>
-      <div style="margin-top:4px;"><strong>Summary:</strong> <span id="toolPopSummary">—</span></div>
-      <div style="margin-top:6px;"><strong>Arguments:</strong></div>
-      <pre id="toolPopArgs" class="mono" style="margin:4px 0 0;max-height:160px;overflow:auto;white-space:pre-wrap;font-size:11px;color:var(--muted);"></pre>
+      <div style="margin-top:6px;"><strong>Everything it will send:</strong> <span class="muted" id="toolPopSize"></span></div>
+      <div id="toolPopArgs" class="approval-args mono" tabindex="0" role="region" aria-label="Full tool arguments" onscroll="updateApprovalMore()"></div>
+      <button type="button" class="approval-more" id="toolPopMore" style="display:none;" onclick="scrollApprovalArgs()"></button>
     </div>
     <div id="toolPopTimer" class="mono muted" style="font-size:11px;margin-bottom:12px;"></div>
     <div style="display:flex;gap:10px;">

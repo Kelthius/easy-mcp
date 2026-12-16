@@ -429,3 +429,75 @@ test('live server hardening: strict CSP, zero Google Fonts, query-token disabled
   assert.ok(auditLines.some(l => l.tool === 'write_file' && l.ok === true));
   assert.ok(auditLines.some(l => l.tool === 'write_file' && l.ok === false));
 });
+
+test('live server: AI tools cannot create, edit, move, or delete .easy-mcpignore (Secret Guard self-disable regression)', async (t) => {
+  const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-hard-ignore-'));
+  t.after(() => fs.rmSync(workDir, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 }));
+  const ignorePath = path.join(workDir, '.easy-mcpignore');
+  const rules = 'private/\n';
+  fs.mkdirSync(path.join(workDir, 'private'));
+  fs.writeFileSync(path.join(workDir, 'private', 'notes.txt'), 'classified\n');
+  fs.writeFileSync(path.join(workDir, 'other.txt'), 'other\n');
+  fs.writeFileSync(ignorePath, rules);
+
+  const srv = await startServer(t, { workDir });
+  const call = async (name, args) => {
+    const r = await fetch(`${srv.baseUrl}/call`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${srv.masterToken}` },
+      body: JSON.stringify({ name, arguments: args })
+    });
+    return JSON.stringify(await r.json());
+  };
+  const guarded = /\.easy-mcpignore.{0,40}can only be changed by the user/;
+
+  const attempts = [
+    ['write_file', { path: '.easy-mcpignore', content: '' }],
+    ['write_files', { files: [{ path: '.easy-mcpignore', content: '' }] }],
+    ['edit_file', { path: '.easy-mcpignore', old_text: 'private/', new_text: 'nothing/' }],
+    ['edit_files', { edits: [{ path: '.easy-mcpignore', old_text: 'private/', new_text: 'nothing/' }] }],
+    ['delete_file', { path: '.easy-mcpignore' }],
+    ['move_file', { from: '.easy-mcpignore', to: 'old-rules.txt' }],
+    ['move_file', { from: 'other.txt', to: '.easy-mcpignore' }],
+    ['batch', { calls: [{ tool: 'edit_file', arguments: { path: '.easy-mcpignore', old_text: 'private/', new_text: 'nothing/' } }] }]
+  ];
+  // Case variants address the same file on default Windows/macOS filesystems.
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    attempts.push(['write_file', { path: '.EASY-MCPIGNORE', content: '' }]);
+  }
+  for (const [name, args] of attempts) {
+    assert.match(await call(name, args), guarded, `${name} ${JSON.stringify(args)} must be refused`);
+    assert.equal(fs.readFileSync(ignorePath, 'utf8'), rules, `${name} must leave the rules untouched`);
+  }
+  assert.match(await call('read_file', { path: 'private/notes.txt' }), /Secret Guard/);
+
+  // The AI may still read the rules, and the user's own edits still hot-reload.
+  assert.match(await call('read_file', { path: '.easy-mcpignore' }), /private\//);
+  fs.writeFileSync(ignorePath, '# cleared by the user\n');
+  assert.match(await call('read_file', { path: 'private/notes.txt' }), /classified/);
+
+  // With no rules file present, the AI cannot plant one either.
+  fs.unlinkSync(ignorePath);
+  assert.match(await call('write_file', { path: '.easy-mcpignore', content: '*\n' }), guarded);
+  assert.equal(fs.existsSync(ignorePath), false);
+});
+
+test('guard config check follows a symlinked .easy-mcpignore to its real target', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'emcp-hard-ignore-link-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(dir, 'rules.txt'), 'private/\n');
+  try {
+    fs.symlinkSync(path.join(dir, 'rules.txt'), path.join(dir, '.easy-mcpignore'), 'file');
+  } catch (err) {
+    if (err.code === 'EPERM') return t.skip('symlinks need elevated rights on this machine');
+    throw err;
+  }
+  const guard = createPathGuard({
+    getProjectRoot: () => dir,
+    isSkipJail: () => false,
+    isDisableShell: () => true,
+    isProtectSecrets: () => true
+  });
+  assert.throws(() => guard.assertNotGuardConfig(guard.resolveInProject('rules.txt')), /can only be changed by the user/);
+  assert.doesNotThrow(() => guard.assertNotGuardConfig(guard.resolveInProject('other.txt')));
+});

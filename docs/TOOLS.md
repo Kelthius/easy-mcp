@@ -33,7 +33,7 @@
 
 ## Hardened-Fork Safety Layers
 
-- **`.easy-mcpignore` + Secret Guard:** Per-project patterns (up to 200 rules, hot-reloaded) extend the built-in denylist and are enforced across `read_file`, `write_file`, `edit_file`, `move_file`, `delete_file`, `search_files` (ripgrep, git-grep, and JS fallback), `git diff`, and `git show`. The JS walker's `.gitignore` pruning applies on every backend, including inside plain folders without a `.git` directory.
+- **`.easy-mcpignore` + Secret Guard:** Per-project patterns (up to 1,000 rules, hot-reloaded) extend the built-in denylist and are enforced across `read_file`, `write_file`, `edit_file`, `move_file`, `delete_file`, `search_files` (ripgrep, git-grep, and JS fallback), `git diff`, and `git show`. The JS walker's `.gitignore` pruning applies on every backend, including inside plain folders without a `.git` directory.
 - **Interactive Approval Gate (`--confirm-writes`):** Write, shell, CLI, and `fetch_url` calls — plus any `batch` containing them — pause for dashboard approval (**Approve Once** / **Deny**, 120-second timeout). Denied and timed-out calls are recorded in the tool feed and audit log.
 - **Scoped Ephemeral Tokens:** Dashboard-minted `mcp:read` / `mcp:write` / `mcp` tokens with 1–1440-minute TTLs, stored only as SHA-256 hashes in RAM. Ideal for quick read-only reviews without sharing the master token.
 - **CLI Sandbox symlink guard + bare-interpreter guard:** See [docs/PROFILES.md](PROFILES.md). Shell binaries are rejected after symlink resolution (28-entry denylist), and bare `python`/`node`/`perl`/`ruby`/`php`/`awk` are rejected unless `defaultArgs` pins a script or an explicit `allowShellBinary` confirmation is given.

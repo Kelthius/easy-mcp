@@ -38,10 +38,41 @@ function isNoisySearchFile(rel) {
   return false;
 }
 
+/**
+ * Wildcard matching without regular expressions: the cost is at most
+ * pattern length x input length, so a pattern like `*a*a*a*a*b` cannot hang the server.
+ * Works on strings and on arrays of path segments.
+ */
+function wildcardMatch(pat, str, isStar, eq) {
+  let p = 0;
+  let s = 0;
+  let star = -1;
+  let mark = 0;
+  while (s < str.length) {
+    if (p < pat.length && isStar(pat[p])) { star = p++; mark = s; }
+    else if (p < pat.length && eq(pat[p], str[s])) { p++; s++; }
+    else if (star >= 0) { p = star + 1; s = ++mark; }
+    else return false;
+  }
+  while (p < pat.length && isStar(pat[p])) p++;
+  return p === pat.length;
+}
+
+const matchName = (pat, str) => wildcardMatch(pat, str, c => c === '*', (a, b) => a === '?' || a === b);
+
+/** Case-insensitive `*` / `?` filter over a whole path. Only `.test()` is provided. */
 function globToRegExp(pattern) {
-  const escaped = String(pattern).replace(/[.+^${}()|[\]\\]/g, '\\$&')
-    .replace(/\*/g, '.*').replace(/\?/g, '.');
-  return new RegExp('^' + escaped + '$', 'i');
+  const pat = String(pattern).toLowerCase();
+  return { test: (str) => matchName(pat, String(str).toLowerCase()) };
+}
+
+/** One `.gitignore` pattern (no leading `/`, no trailing `/`); also matches anything below it. */
+function gitignorePatternMatcher(line, anchored) {
+  if (!anchored) return (rel) => rel.split('/').some(seg => matchName(line, seg));
+  const pat = line.split('/');
+  if (pat[pat.length - 1] === '**') pat[pat.length - 1] = '*';
+  pat.push('**');
+  return (rel) => wildcardMatch(pat, rel.split('/'), seg => seg === '**', matchName);
 }
 
 function bufferToUtf8Text(buf) {
@@ -49,7 +80,7 @@ function bufferToUtf8Text(buf) {
   return buf.toString('utf8');
 }
 
-async function readTextFileAsync(abs, maxBytes = MAX_READ_BYTES) {
+async function readTextBufferAsync(abs, maxBytes = MAX_READ_BYTES) {
   const st = await fs.promises.stat(abs);
   if (st.isDirectory()) {
     const err = new Error('Path is a directory, not a file');
@@ -59,7 +90,50 @@ async function readTextFileAsync(abs, maxBytes = MAX_READ_BYTES) {
   if (st.size > maxBytes) {
     throw new Error(`File too large to read as text (${(st.size / 1048576).toFixed(1)} MB)`);
   }
-  return bufferToUtf8Text(await fs.promises.readFile(abs));
+  const buf = await fs.promises.readFile(abs);
+  if (buf.subarray(0, 8192).includes(0)) throw new Error('Binary file, cannot read as text');
+  return buf;
+}
+
+async function readTextFileAsync(abs, maxBytes = MAX_READ_BYTES) {
+  return (await readTextBufferAsync(abs, maxBytes)).toString('utf8');
+}
+
+function isUtf8(buf) {
+  return Buffer.from(buf.toString('utf8'), 'utf8').equals(buf);
+}
+
+/**
+ * Reads a file for editing without losing bytes. Files that are not valid UTF-8
+ * (older Windows-1252 / Latin-1 text, for example) are mapped one byte to one
+ * character, so whatever the edit does not touch is written back unchanged.
+ */
+async function readEditableTextAsync(abs) {
+  const raw = await readTextBufferAsync(abs);
+  const encoding = isUtf8(raw) ? 'utf8' : 'latin1';
+  return { text: raw.toString(encoding), raw, encoding };
+}
+
+/** In a non-UTF-8 file only ASCII is unambiguous: refuse to guess at anything else. */
+function assertEncodableEdits(encoding, edits, rel) {
+  if (encoding === 'utf8') return;
+  for (const e of edits) {
+    for (const key of ['old_text', 'new_text', 'expected_start', 'expected_end']) {
+      if (/[^\x00-\x7f]/.test(String(e?.[key] ?? ''))) {
+        throw new Error(`"${rel}" is not UTF-8, so ${key} may only contain plain ASCII characters. Nothing was changed. Use a smaller ASCII-only edit, or ask the user to convert the file to UTF-8 first.`);
+      }
+    }
+  }
+}
+
+/**
+ * Reading a non-UTF-8 file shows its accented letters as U+FFFD. Writing that text
+ * back would replace them for good, so refuse it.
+ */
+function assertNotLossyRewrite(prevBuf, content, rel) {
+  if (prevBuf && content.includes('\uFFFD') && !isUtf8(prevBuf) && !prevBuf.subarray(0, 8192).includes(0)) {
+    throw new Error(`"${rel}" is not UTF-8 and the new content contains "\uFFFD" where its original characters could not be read. Nothing was changed. Use edit_file for an ASCII-only edit, or ask the user to convert the file to UTF-8 first.`);
+  }
 }
 
 async function pathExists(p) {
@@ -378,25 +452,14 @@ function createFsHelpers({ pathGuard, getProjectRoot, isProtectSecrets, snapshot
       if (anchored) line = line.slice(1);
       if (!line) continue;
       const hasSlash = line.includes('/');
-      const reSrc = line
-        .replace(/[.+^${}()|[\]\\]/g, '\\$&')
-        .replace(/\*\*\//g, '\x00')
-        .replace(/\*\*/g, '\x01')
-        .replace(/\*/g, '[^/]*')
-        .replace(/\?/g, '[^/]')
-        .replace(/\x00/g, '(?:.+/)?')
-        .replace(/\x01/g, '.*');
-      const re = (anchored || hasSlash)
-        ? new RegExp('^' + reSrc + '(?:/.*)?$')
-        : new RegExp('(?:^|/)' + reSrc + '(?:/.*)?$');
-      rules.push({ dirOnly, re });
+      rules.push({ dirOnly, matches: gitignorePatternMatcher(line, anchored || hasSlash) });
     }
     if (!rules.length) return null;
     return (relPosix, isDir) => {
       const clean = relPosix.replace(/^\/+/, '');
       for (const r of rules) {
         if (r.dirOnly && !isDir) continue;
-        if (r.re.test(clean)) return true;
+        if (r.matches(clean)) return true;
       }
       return false;
     };
@@ -583,7 +646,10 @@ function resolveSafeRelPathArg(pathGuard, rawPath, fieldName, { forMutation = fa
   }
   const abs = pathGuard.resolveInProject(trimmed);
   pathGuard.assertNotSensitive(abs);
-  if (forMutation) pathGuard.assertNotGitInternal(abs);
+  if (forMutation) {
+    pathGuard.assertNotGuardConfig(abs);
+    pathGuard.assertNotGitInternal(abs);
+  }
   const rel = pathGuard.relOf(abs);
   if (rel === '.' || !rel) return '.';
   return rel.startsWith('-') ? `./${rel}` : rel;
@@ -603,6 +669,9 @@ module.exports = {
   globToRegExp,
   bufferToUtf8Text,
   readTextFileAsync,
+  readEditableTextAsync,
+  assertEncodableEdits,
+  assertNotLossyRewrite,
   pathExists,
   extractFileOutline,
   resolveSafeRelPathArg,

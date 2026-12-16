@@ -4,7 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { sha256Buf } = require('../../security');
 const { countLineDiff } = require('../shared/edit-engine');
-const { pathExists, readTextFileAsync } = require('../shared/fs-helpers');
+const { pathExists, assertNotLossyRewrite } = require('../shared/fs-helpers');
 const { formatBytesShort } = require('../shared/output');
 
 const tools = [
@@ -38,6 +38,7 @@ const tools = [
         if (typeof content !== 'string') throw new Error('content must be a string');
         const abs = deps.pathGuard.resolveInProject(p);
         deps.pathGuard.assertNotSensitive(abs);
+        deps.pathGuard.assertNotGuardConfig(abs);
         deps.pathGuard.assertNotGitInternal(abs, { forceBlock: !ctx.allowShellScope });
         const rel = deps.pathGuard.relOf(abs);
         const projectRoot = deps.getProjectRoot();
@@ -56,6 +57,7 @@ const tools = [
               snapReason = `Could not snapshot previous file: ${e.message}`;
             }
           }
+          assertNotLossyRewrite(prevBuf, content, rel);
           try {
             const targetEol = await deps.fs.detectPreferredEolAsync(prevBuf, projectRoot);
             const finalContent = deps.fs.normalizeEol(content, targetEol);
@@ -132,6 +134,7 @@ const tools = [
           }
           const abs = deps.pathGuard.resolveInProject(f.path);
           deps.pathGuard.assertNotSensitive(abs);
+          deps.pathGuard.assertNotGuardConfig(abs);
           deps.pathGuard.assertNotGitInternal(abs, { forceBlock: !ctx.allowShellScope });
           const rel = deps.pathGuard.relOf(abs);
           const normKey = process.platform === 'win32' ? abs.toLowerCase() : abs;
@@ -167,6 +170,7 @@ const tools = [
             } catch (err) {
               if (err && err.code !== 'ENOENT') throw deps.fs.wrapFsErr(err, rel);
             }
+            assertNotLossyRewrite(prevBuf, content, rel);
             const targetEol = await deps.fs.detectPreferredEolAsync(prevBuf, projectRoot);
             const finalContent = deps.fs.normalizeEol(content, targetEol);
             validated.push({ abs, rel, content: finalContent, existed, prevBuf, rollbackBuf });
@@ -238,6 +242,7 @@ const tools = [
         if (!String(p).trim()) throw new Error('path must be a non-empty string');
         const abs = deps.pathGuard.resolveInProject(p);
         deps.pathGuard.assertNotSensitive(abs);
+        deps.pathGuard.assertNotGuardConfig(abs);
         deps.pathGuard.assertNotGitInternal(abs, { forceBlock: !ctx.allowShellScope });
         const rel = deps.pathGuard.relOf(abs);
         let st;
@@ -311,7 +316,9 @@ const tools = [
         const dst = deps.pathGuard.resolveInProject(to);
         deps.pathGuard.assertNotSensitive(src);
         deps.pathGuard.assertNotSensitive(dst);
+        deps.pathGuard.assertNotGuardConfig(src);
         deps.pathGuard.assertNotGitInternal(src, { forceBlock: !ctx.allowShellScope });
+        deps.pathGuard.assertNotGuardConfig(dst);
         deps.pathGuard.assertNotGitInternal(dst, { forceBlock: !ctx.allowShellScope });
         let srcStat;
         try {
@@ -389,6 +396,7 @@ const tools = [
         }
         const abs = deps.pathGuard.resolveInProject(trimmed);
         deps.pathGuard.assertNotSensitive(abs);
+        deps.pathGuard.assertNotGuardConfig(abs);
         deps.pathGuard.assertNotGitInternal(abs, { forceBlock: !ctx.allowShellScope });
         const rel = deps.pathGuard.relOf(abs);
         if (rel === '.') throw new Error('path cannot resolve to the project root (".")');

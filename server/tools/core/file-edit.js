@@ -11,7 +11,7 @@ const {
   applyFileEditBatch,
   formatEditShiftBullets
 } = require('../shared/edit-engine');
-const { bufferToUtf8Text, readTextFileAsync } = require('../shared/fs-helpers');
+const { bufferToUtf8Text, readEditableTextAsync, assertEncodableEdits } = require('../shared/fs-helpers');
 const { formatBytesShort } = require('../shared/output');
 
 const tools = [
@@ -92,6 +92,7 @@ const tools = [
         }
         const abs = deps.pathGuard.resolveInProject(p);
         deps.pathGuard.assertNotSensitive(abs);
+        deps.pathGuard.assertNotGuardConfig(abs);
         deps.pathGuard.assertNotGitInternal(abs, { forceBlock: !ctx.allowShellScope });
         const rel = deps.pathGuard.relOf(abs);
         const projectRoot = deps.getProjectRoot();
@@ -114,14 +115,18 @@ const tools = [
 
         return await deps.fs.withFileLock(abs, async () => {
           let origText;
+          let prevBuf;
+          let encoding;
           try {
-            origText = await readTextFileAsync(abs);
+            ({ text: origText, raw: prevBuf, encoding } = await readEditableTextAsync(abs));
           } catch (err) {
             if (err && err.code === 'ENOENT') {
               throw new Error(`File "${rel}" does not exist yet. Use write_file to create it.${await deps.fs.suggestNearbyFilesAsync(abs)}`);
             }
             throw deps.fs.wrapFsErr(err, rel);
           }
+
+          assertEncodableEdits(encoding, list, rel);
 
           let text = origText;
           let applied = [];
@@ -151,11 +156,10 @@ const tools = [
             if (attrEol) text = deps.fs.normalizeEol(text, attrEol);
           }
 
-          const newBuf = Buffer.from(text, 'utf8');
+          const newBuf = Buffer.from(text, encoding);
           const postHash = sha256Buf(newBuf);
           await fs.promises.writeFile(abs, newBuf);
           if (ctx?.recordSnapshot) {
-            const prevBuf = Buffer.from(origText, 'utf8');
             if (prevBuf.length <= deps.fs.MAX_SINGLE_SNAPSHOT_BYTES) {
               ctx.recordSnapshot([{ kind: 'file', abs, rel, existed: true, prevBuf, postHash }]);
             } else {
@@ -286,6 +290,7 @@ const tools = [
           }
           const abs = deps.pathGuard.resolveInProject(it.path);
           deps.pathGuard.assertNotSensitive(abs);
+          deps.pathGuard.assertNotGuardConfig(abs);
           deps.pathGuard.assertNotGitInternal(abs, { forceBlock: !ctx.allowShellScope });
           const rel = deps.pathGuard.relOf(abs);
           const key = process.platform === 'win32' ? abs.toLowerCase() : abs;
@@ -310,8 +315,10 @@ const tools = [
             for (const grp of fileGroups.values()) {
               const { abs, rel, items } = grp;
               let origText;
+              let prevBuf;
+              let encoding;
               try {
-                origText = await readTextFileAsync(abs);
+                ({ text: origText, raw: prevBuf, encoding } = await readEditableTextAsync(abs));
               } catch (err) {
                 if (err && err.code === 'ENOENT') {
                   throw new Error(`File "${rel}" does not exist yet. Use write_file to create it.${await deps.fs.suggestNearbyFilesAsync(abs)}`);
@@ -319,6 +326,7 @@ const tools = [
                 throw deps.fs.wrapFsErr(err, rel);
               }
 
+              assertEncodableEdits(encoding, items.map(e => e.item), rel);
               const batchRes = applyFileEditBatch(origText, items.map(e => e.item), rel, {
                 defaultReplaceAll: false,
                 prefixOf: (idx) => `Edit #${items[idx].globalIdx + 1} (${rel}): `,
@@ -332,8 +340,7 @@ const tools = [
                 const attrEol = await deps.fs.getRepoGitattributesEolAsync(projectRoot);
                 if (attrEol) text = deps.fs.normalizeEol(text, attrEol);
               }
-              const prevBuf = Buffer.from(origText, 'utf8');
-              const newBuf = Buffer.from(text, 'utf8');
+              const newBuf = Buffer.from(text, encoding);
               prepared.push({
                 abs,
                 rel,

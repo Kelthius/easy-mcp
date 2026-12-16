@@ -239,6 +239,44 @@ function assertSafeWin32Path(candidate, raw) {
 // Per-project `.easy-mcpignore` custom Secret Guard rules
 // ---------------------------------------------------------------------------
 
+const PROJECT_IGNORE_BASENAME = '.easy-mcpignore';
+
+const MAX_IGNORE_FILE_BYTES = 256 * 1024;
+const MAX_IGNORE_RULES = 1000;
+const POSIX_CLASSES = {
+  alpha: 'a-zA-Z', digit: '0-9', alnum: 'a-zA-Z0-9', upper: 'A-Z', lower: 'a-z',
+  space: '\\s', xdigit: '0-9a-fA-F', word: '\\w'
+};
+
+/**
+ * Translates a `[...]` class starting at raw[i]. The literal text is accepted as well,
+ * so folders really named like `[slug]` (Next.js routes) are protected too.
+ * Returns null when the bracket never closes, which makes it an ordinary character.
+ */
+function ignoreClassToRegExp(raw, i) {
+  let j = i + 1;
+  const negated = raw[j] === '!' || raw[j] === '^';
+  if (negated) j++;
+  const start = j;
+  let body = '';
+  for (; j < raw.length; j++) {
+    const ch = raw[j];
+    if (ch === '/') return null;
+    if (ch === ']' && j > start) break;
+    const posix = ch === '[' && /^\[:([a-z]+):\]/.exec(raw.slice(j));
+    if (posix) {
+      if (!POSIX_CLASSES[posix[1]]) throw new Error(`unknown class [:${posix[1]}:]`);
+      body += POSIX_CLASSES[posix[1]];
+      j += posix[0].length - 1;
+    } else {
+      body += ch.replace(/[[\]\\^]/, '\\$&');
+    }
+  }
+  if (j >= raw.length) return null;
+  const literal = raw.slice(i, j + 1).replace(/[.+*?^${}()|[\]\\]/g, '\\$&');
+  return { source: `(?:${literal}|(?!/)[${negated ? '^' : ''}${body}])`, end: j };
+}
+
 function ignorePatternToRegExp(pattern) {
   let raw = String(pattern || '').trim().replace(/\\/g, '/');
   if (!raw || raw.startsWith('#')) return null;
@@ -267,6 +305,12 @@ function ignorePatternToRegExp(pattern) {
     } else if (ch === '?') {
       reStr += '[^/]';
     } else {
+      const cls = ch === '[' ? ignoreClassToRegExp(raw, i) : null;
+      if (cls) {
+        reStr += cls.source;
+        i = cls.end;
+        continue;
+      }
       reStr += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
     }
   }
@@ -274,23 +318,34 @@ function ignorePatternToRegExp(pattern) {
   const full = (anchored || hasSlash)
     ? `^${reStr}${suffix}`
     : `(?:^|/)${reStr}${suffix}`;
-  try {
-    return { raw: pattern.trim(), regex: new RegExp(full, 'i') };
-  } catch {
-    return null;
-  }
+  return { raw: pattern.trim(), regex: new RegExp(full, 'i') };
 }
 
+/** Throws when a rule cannot be honoured: a guard must never drop one silently. */
 function parseIgnorePatterns(text) {
   const rules = [];
-  for (const line of String(text || '').split(/\r?\n/)) {
-    const trimmed = line.trim();
+  const lines = String(text || '').split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const trimmed = lines[i].trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
-    const compiled = ignorePatternToRegExp(trimmed);
+    let compiled;
+    try { compiled = ignorePatternToRegExp(trimmed); }
+    catch (err) { throw new Error(`line ${i + 1} ("${trimmed.slice(0, 80)}") is not a valid rule (${err.message.split(': ').pop()})`); }
     if (compiled) rules.push(compiled);
-    if (rules.length >= 200) break;
+    if (rules.length > MAX_IGNORE_RULES) throw new Error(`it has more than ${MAX_IGNORE_RULES} rules`);
   }
   return rules;
+}
+
+/** PowerShell 5 writes UTF-16 by default, so accept it alongside UTF-8. */
+function decodeIgnoreFile(buf) {
+  if (buf[0] === 0xff && buf[1] === 0xfe) return buf.subarray(2).toString('utf16le');
+  if (buf[0] === 0xfe && buf[1] === 0xff) {
+    return Buffer.from(buf.subarray(2, buf.length - (buf.length % 2))).swap16().toString('utf16le');
+  }
+  const text = buf.toString('utf8');
+  if (buf.includes(0) || !Buffer.from(text, 'utf8').equals(buf)) throw new Error('it is not saved as UTF-8');
+  return text.replace(/^\uFEFF/, '');
 }
 
 function matchIgnoreRules(relPosix, rules) {
@@ -303,44 +358,46 @@ function matchIgnoreRules(relPosix, rules) {
   return false;
 }
 
-function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtectSecrets }) {
-  let cachedIgnoreFile = '';
-  let cachedIgnoreMtime = -1;
-  let cachedIgnoreSize = -1;
+function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtectSecrets, onIgnoreProblem = null }) {
+  let cachedIgnoreKey = '';
   let cachedIgnoreRules = [];
+  let ignoreProblem = '';
+  const NO_RULES = [];
 
+  function setIgnoreProblem(problem) {
+    if (problem && problem !== ignoreProblem && typeof onIgnoreProblem === 'function') onIgnoreProblem(problem);
+    ignoreProblem = problem;
+  }
+
+  /**
+   * Returns the active rules. No file means no rules; a file that exists but cannot
+   * be fully understood sets `ignoreProblem`, and every path is then treated as
+   * protected until the user fixes it.
+   */
   function loadProjectIgnoreRules() {
+    let key = '';
     try {
-      const root = realpathOrAncestor(getProjectRoot());
-      const ignorePath = path.join(root, '.easy-mcpignore');
+      const ignorePath = path.join(realpathOrAncestor(getProjectRoot()), PROJECT_IGNORE_BASENAME);
       const st = fs.statSync(ignorePath);
-      if (!st.isFile() || st.size > 65536) {
-        cachedIgnoreFile = ignorePath;
-        cachedIgnoreMtime = -1;
-        cachedIgnoreSize = -1;
-        cachedIgnoreRules = [];
-        return cachedIgnoreRules;
-      }
-      if (cachedIgnoreFile === ignorePath && cachedIgnoreMtime === st.mtimeMs && cachedIgnoreSize === st.size) {
-        return cachedIgnoreRules;
-      }
-      const text = fs.readFileSync(ignorePath, 'utf8');
-      cachedIgnoreFile = ignorePath;
-      cachedIgnoreMtime = st.mtimeMs;
-      cachedIgnoreSize = st.size;
-      cachedIgnoreRules = parseIgnorePatterns(text);
-      return cachedIgnoreRules;
-    } catch {
-      cachedIgnoreMtime = -1;
-      cachedIgnoreSize = -1;
-      cachedIgnoreRules = [];
-      return cachedIgnoreRules;
+      key = `${ignorePath}|${st.mtimeMs}|${st.size}`;
+      if (key === cachedIgnoreKey) return cachedIgnoreRules;
+      if (!st.isFile()) throw new Error('it is not a regular file');
+      if (st.size > MAX_IGNORE_FILE_BYTES) throw new Error(`it is too large (limit ${MAX_IGNORE_FILE_BYTES / 1024} KB)`);
+      cachedIgnoreRules = parseIgnorePatterns(decodeIgnoreFile(fs.readFileSync(ignorePath)));
+      setIgnoreProblem('');
+    } catch (err) {
+      cachedIgnoreRules = NO_RULES;
+      const missing = err.code === 'ENOENT' || err.code === 'ENOTDIR';
+      setIgnoreProblem(missing ? '' : (err.code ? `it could not be read (${err.code})` : err.message));
+      if (err.code) key = ''; // I/O errors can clear without the file changing
     }
+    cachedIgnoreKey = key;
+    return cachedIgnoreRules;
   }
 
   function isIgnoredByProjectIgnore(relPosix) {
     const rules = loadProjectIgnoreRules();
-    return matchIgnoreRules(relPosix, rules);
+    return !!ignoreProblem || matchIgnoreRules(relPosix, rules);
   }
 
   function getProjectIgnoreSummary() {
@@ -348,9 +405,20 @@ function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtect
     return {
       active: rules.length > 0,
       count: rules.length,
-      patterns: rules.slice(0, 30).map(r => r.raw)
+      patterns: rules.slice(0, 30).map(r => r.raw),
+      problem: ignoreProblem
     };
   }
+
+  /** Call before bulk reads, so a broken rules file is reported instead of looking like "no results". */
+  function assertIgnoreRulesUsable() {
+    if (!isProtectSecrets()) return;
+    loadProjectIgnoreRules();
+    if (ignoreProblem) {
+      throw new Error(`File access is blocked because ${PROJECT_IGNORE_BASENAME} cannot be applied: ${ignoreProblem}. Ask the user to fix that file (outside MCP).`);
+    }
+  }
+
   function relOf(abs) {
     const projectRoot = getProjectRoot();
     const root = realpathOrAncestor(projectRoot);
@@ -407,6 +475,7 @@ function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtect
 
   function assertNotSensitive(abs) {
     if (!isProtectSecrets()) return;
+    assertIgnoreRulesUsable();
     if (isSensitivePath(abs)) {
       throw secretGuardError(relOf(abs));
     }
@@ -449,6 +518,21 @@ function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtect
     }
 
     await walk(dirAbs, 0);
+  }
+
+  /**
+   * Blocks AI-driven mutation of `.easy-mcpignore`. Without this, a prompt-injected
+   * client could empty the rules and then read the files they protect. Applies
+   * regardless of shell scope or the Protect Secrets toggle: only the user, editing
+   * the file outside MCP, may change it. Also covers the target of a symlinked rules file.
+   */
+  function assertNotGuardConfig(abs) {
+    const canonical = resolveCanonicalPath(abs);
+    const named = [abs, canonical].some(p => normalizeSecretSegments(p).pop() === PROJECT_IGNORE_BASENAME);
+    const rulesFile = resolveCanonicalPath(path.join(realpathOrAncestor(getProjectRoot()), PROJECT_IGNORE_BASENAME));
+    if (named || path.relative(rulesFile, canonical) === '') {
+      throw new Error(`"${PROJECT_IGNORE_BASENAME}" can only be changed by the user: it defines which files are protected. Ask the user to edit it outside MCP.`);
+    }
   }
 
   function assertNotGitInternal(abs, { forceBlock = false } = {}) {
@@ -505,8 +589,10 @@ function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtect
     isSensitivePath,
     isIgnoredByProjectIgnore,
     getProjectIgnoreSummary,
+    assertIgnoreRulesUsable,
     assertNotSensitive,
     assertDirHasNoSensitiveFiles,
+    assertNotGuardConfig,
     assertNotGitInternal,
     assertDirHasNoGitInternal
   };

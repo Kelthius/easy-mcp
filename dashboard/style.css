@@ -1303,6 +1303,12 @@
   }
   .modal-card h2 { font-size: 17px; margin: 0 0 10px; color: var(--text); }
   .modal-card p { font-size: 12.5px; line-height: 1.5; color: var(--muted); margin: 0 0 12px; }
+  .approval-card { max-width: 720px; width: 100%; max-height: calc(100vh - 32px); overflow: auto; }
+  .approval-args { margin-top: 6px; max-height: 42vh; overflow: auto; font-size: 11.5px; }
+  .approval-args h3 { font-size: 11px; margin: 10px 0 3px; color: var(--muted); font-weight: 600; }
+  .approval-args h3:first-child { margin-top: 0; }
+  .approval-args pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); font: inherit; }
+  .approval-more { width: 100%; margin-top: 8px; padding: 6px; border: 1px solid var(--gold); border-radius: 7px; background: transparent; color: var(--gold); font-size: 12px; font-weight: 600; cursor: pointer; }
   .verify-code-box {
     text-align: center; background: var(--input-bg); border: 1px solid rgba(245,158,11,.45);
     border-radius: 10px; padding: 10px 14px; margin: 10px 0 14px;

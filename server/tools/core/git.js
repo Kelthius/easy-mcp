@@ -184,6 +184,7 @@ const tools = [
             return deps.pathGuard.isSensitivePath(path.resolve(repoAbs, relInRepo));
           };
           if (deps.isProtectSecrets()) {
+            deps.pathGuard.assertIgnoreRulesUsable();
             const scanArgs = ['diff', '--name-status', '-z'];
             if (staged) scanArgs.push('--cached');
             scanArgs.push('--', rel || '.');
@@ -247,6 +248,7 @@ const tools = [
             return deps.pathGuard.isSensitivePath(path.resolve(repoAbs, relInRepo));
           };
           if (deps.isProtectSecrets()) {
+            deps.pathGuard.assertIgnoreRulesUsable();
             const { hasExplicitPath, rawPath } = extractRevPathSpec(rev);
             const typeRes = await deps.runner.runGit(['cat-file', '-t', rev], 30000, repoAbs);
             const objType = typeRes.exitCode === 0 ? typeRes.stdout.trim() : '';

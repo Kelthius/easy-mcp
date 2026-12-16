@@ -3939,6 +3939,64 @@ function formatOAuthCountdown(expiresAtIso, extraQueued){
   return 'Expires in ' + Math.floor(remSec / 60) + 'm ' + (remSec % 60) + 's' + (extra > 0 ? ' · +' + extra + ' more queued' : '');
 }
 
+// Tab title and desktop notification for anything waiting on the user.
+function pendingApprovalAlert(d){
+  const oauth = (d && d.pendingOAuthRequests) || [];
+  const tools = (d && d.pendingToolApprovals) || [];
+  const count = oauth.length + tools.length;
+  if (!count) return { ids: [], title: 'Easy MCP', body: '' };
+  const what = oauth.length ? 'sign-in code ' + oauth[0].verifyCode : tools[0].tool;
+  return {
+    ids: oauth.map(r => r.reqId).concat(tools.map(t => t.id)),
+    title: '(' + count + ') Approval needed: ' + what + ' — Easy MCP',
+    body: oauth.length
+      ? 'An AI client wants to sign in. Check the code in the dashboard.'
+      : tools[0].tool + ' is waiting for your approval. It is denied automatically after 2 minutes.'
+  };
+}
+const DESKTOP_ALERTS_KEY = 'emcp-desktop-alerts';
+let alertedApprovalIds = new Set();
+function desktopAlertsOn(){
+  if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false;
+  try { return localStorage.getItem(DESKTOP_ALERTS_KEY) === '1'; } catch { return false; }
+}
+function renderApprovalAlert(d){
+  const alert = pendingApprovalAlert(d);
+  if (document.title !== alert.title) document.title = alert.title;
+  const isNew = alert.ids.some(id => !alertedApprovalIds.has(id));
+  alertedApprovalIds = new Set(alert.ids);
+  if (!isNew || !desktopAlertsOn() || (!document.hidden && document.hasFocus())) return;
+  try {
+    const n = new Notification('Easy MCP: approval needed', { body: alert.body, tag: 'easy-mcp-approval', renotify: true, requireInteraction: true });
+    n.onclick = () => { window.focus(); n.close(); };
+  } catch (e) {
+    console.error('Desktop notification failed', e);
+  }
+}
+async function setDesktopAlerts(on){
+  if (on && typeof Notification !== 'undefined' && Notification.permission === 'default') {
+    try { await Notification.requestPermission(); } catch {}
+  }
+  try { localStorage.setItem(DESKTOP_ALERTS_KEY, on ? '1' : '0'); } catch {}
+  renderDesktopAlertsToggle();
+}
+function renderDesktopAlertsToggle(){
+  const box = document.getElementById('desktopAlertsToggle');
+  const note = document.getElementById('desktopAlertsNote');
+  if (box) box.checked = desktopAlertsOn();
+  if (note) {
+    note.textContent = typeof Notification === 'undefined' ? '(not supported by this browser)'
+      : Notification.permission === 'denied' ? '(blocked in this browser’s site settings)' : '';
+  }
+}
+function toggleConfirmWrites(on){
+  saveSetting('confirmWrites', on);
+  // Offer notifications once, at the moment they start to matter.
+  let asked = '1';
+  try { asked = localStorage.getItem(DESKTOP_ALERTS_KEY); } catch {}
+  if (on && asked === null) setDesktopAlerts(true);
+}
+
 let prevPendingOAuthKey = '';
 function renderPendingOAuth(d){
   const list = (d && d.pendingOAuthRequests) || [];
@@ -3953,12 +4011,10 @@ function renderPendingOAuth(d){
       timerEl.textContent = '';
     }
     prevPendingOAuthKey = '';
-    if (document.title !== 'Easy MCP') document.title = 'Easy MCP';
     syncBodyScrollLock();
     return;
   }
   const req = list[0];
-  document.title = 'Approval Needed (' + req.verifyCode + ') — Easy MCP';
   const extraQueued = Math.max(0, list.length - 1);
   if (timerEl) {
     timerEl.dataset.expiresAt = req.expiresAt || '';
@@ -4005,38 +4061,81 @@ async function decideOAuth(decision, btn){
   }
 }
 
-let prevPendingToolKey = '';
+let prevPendingToolId = '';
 function renderPendingToolApprovals(d){
   const ov = document.getElementById('toolApprovalOverlay');
   if (!ov) return;
   const list = Array.isArray(d && d.pendingToolApprovals) ? d.pendingToolApprovals : [];
+  const timerEl = document.getElementById('toolPopTimer');
   if (!list.length) {
     ov.style.display = 'none';
-    prevPendingToolKey = '';
+    prevPendingToolId = '';
+    if (timerEl) timerEl.removeAttribute('data-expires-at');
     return;
   }
   const item = list[0];
-  const key = item.id + '|' + list.length;
-  const timerEl = document.getElementById('toolPopTimer');
   if (timerEl) {
-    timerEl.textContent = 'Expires in ~' + (item.remainingSec ?? 0) + 's' + (list.length > 1 ? ' · +' + (list.length - 1) + ' queued' : '');
-  }
-  if (key !== prevPendingToolKey) {
-    prevPendingToolKey = key;
-    const nm = document.getElementById('toolPopName');
-    const src = document.getElementById('toolPopSource');
-    const sum = document.getElementById('toolPopSummary');
-    const argsEl = document.getElementById('toolPopArgs');
-    if (nm) nm.textContent = item.tool || '';
-    if (src) src.textContent = '(' + (item.source || 'MCP') + ' · ' + (item.scope || 'mcp') + ')';
-    if (sum) sum.textContent = item.summary || item.tool || '';
-    if (argsEl) argsEl.textContent = item.argsPreview || '{}';
-    const yesBtn = document.getElementById('toolPopYes');
-    const noBtn = document.getElementById('toolPopNo');
-    if (yesBtn) { yesBtn.dataset.approvalId = item.id; yesBtn.disabled = false; }
-    if (noBtn) { noBtn.dataset.approvalId = item.id; noBtn.disabled = false; }
+    timerEl.dataset.expiresAt = item.expiresAt || '';
+    timerEl.dataset.extraQueued = String(list.length - 1);
+    timerEl.textContent = formatOAuthCountdown(item.expiresAt, list.length - 1);
   }
   ov.style.display = 'flex';
+  if (item.id !== prevPendingToolId) {
+    prevPendingToolId = item.id;
+    document.getElementById('toolPopName').textContent = item.tool || '';
+    document.getElementById('toolPopSource').textContent = '(' + (item.source || 'MCP') + ' · ' + (item.scope || 'mcp') + ')';
+    const noBtn = document.getElementById('toolPopNo');
+    noBtn.dataset.approvalId = item.id;
+    noBtn.disabled = false;
+    loadApprovalDetails(item.id);
+  }
+}
+// Approve stays disabled until the complete arguments are on screen.
+async function loadApprovalDetails(id){
+  const yesBtn = document.getElementById('toolPopYes');
+  const argsEl = document.getElementById('toolPopArgs');
+  const sizeEl = document.getElementById('toolPopSize');
+  yesBtn.disabled = true;
+  yesBtn.dataset.approvalId = '';
+  sizeEl.textContent = '';
+  argsEl.textContent = 'Loading…';
+  updateApprovalMore();
+  try {
+    const res = await fetch('/api/approvals/details?id=' + encodeURIComponent(id), { headers: { 'X-Easy-Mcp-Admin': ADMIN } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const details = await res.json();
+    if (prevPendingToolId !== id) return;
+    argsEl.textContent = '';
+    let lines = 0;
+    for (const sec of details.sections) {
+      const h = document.createElement('h3');
+      h.textContent = sec.name || 'arguments';
+      const pre = document.createElement('pre');
+      pre.textContent = sec.text === '' ? '(empty)' : sec.text;
+      argsEl.append(h, pre);
+      lines += sec.text.split('\n').length;
+    }
+    sizeEl.textContent = lines.toLocaleString() + (lines === 1 ? ' line, ' : ' lines, ') + details.chars.toLocaleString() + ' characters';
+    argsEl.scrollTop = 0;
+    updateApprovalMore();
+    yesBtn.dataset.approvalId = id;
+    // A short pause, so a click aimed at the previous request cannot approve this one.
+    setTimeout(() => { if (yesBtn.dataset.approvalId === id) yesBtn.disabled = false; }, 600);
+  } catch (e) {
+    if (prevPendingToolId !== id) return;
+    argsEl.textContent = 'Could not load the full arguments (' + e.message + '). Deny this request, or reload the page to try again.';
+  }
+}
+function updateApprovalMore(){
+  const el = document.getElementById('toolPopArgs');
+  const more = document.getElementById('toolPopMore');
+  const below = el.scrollHeight - el.clientHeight - el.scrollTop;
+  more.style.display = below > 4 ? 'block' : 'none';
+  if (below > 4) more.textContent = '↓ More below: you have seen ' + Math.floor(100 * (el.scrollTop + el.clientHeight) / el.scrollHeight) + '%';
+}
+function scrollApprovalArgs(){
+  const el = document.getElementById('toolPopArgs');
+  el.scrollTop += el.clientHeight * 0.9;
 }
 async function decideToolApproval(decision, btn){
   const id = btn && btn.dataset ? btn.dataset.approvalId : '';
@@ -4051,7 +4150,7 @@ async function decideToolApproval(decision, btn){
       headers: { 'Content-Type': 'application/json', 'X-Easy-Mcp-Admin': ADMIN },
       body: JSON.stringify({ id, decision })
     });
-    prevPendingToolKey = '';
+    prevPendingToolId = '';
     await tick();
   } catch (e) {
     if (yesBtn) yesBtn.disabled = false;
@@ -4070,7 +4169,8 @@ function renderHardeningControls(d){
   const pi = document.getElementById('projectIgnoreStatus');
   if (pi) {
     const info = d.projectIgnore || { active: false, count: 0 };
-    pi.textContent = info.active ? ('.easy-mcpignore: ' + info.count + ' rule' + (info.count === 1 ? '' : 's')) : '.easy-mcpignore: none';
+    pi.style.color = info.problem ? 'var(--err)' : '';
+    pi.textContent = info.problem ? '.easy-mcpignore: BROKEN, file access blocked' : info.active ? ('.easy-mcpignore: ' + info.count + ' rule' + (info.count === 1 ? '' : 's')) : '.easy-mcpignore: none';
   }
   const list = Array.isArray(d.ephemeralTokens) ? d.ephemeralTokens : [];
   const meta = document.getElementById('ephemeralTokensMeta');
@@ -4807,10 +4907,12 @@ function tickLiveTimes(){
       if (el.textContent !== next) el.textContent = next;
     }
   });
-  const timerEl = document.getElementById('oauthPopTimer');
-  if (timerEl && timerEl.dataset && timerEl.dataset.expiresAt) {
-    const next = formatOAuthCountdown(timerEl.dataset.expiresAt, timerEl.dataset.extraQueued);
-    if (next && timerEl.textContent !== next) timerEl.textContent = next;
+  for (const id of ['oauthPopTimer', 'toolPopTimer']) {
+    const timerEl = document.getElementById(id);
+    if (timerEl && timerEl.dataset && timerEl.dataset.expiresAt) {
+      const next = formatOAuthCountdown(timerEl.dataset.expiresAt, timerEl.dataset.extraQueued);
+      if (next && timerEl.textContent !== next) timerEl.textContent = next;
+    }
   }
 }
 function tickClock(){
@@ -5587,6 +5689,18 @@ async function handleAuthSecretRotated(){
   return false;
 }
 
+// While the tab is hidden only approvals matter: refresh those and skip the rest.
+async function checkApprovalsInBackground(){
+  try {
+    const res = await fetch('/api/dashboard', { headers: { 'X-Easy-Mcp-Admin': ADMIN } });
+    if (!res.ok) return;
+    const d = await res.json();
+    renderPendingToolApprovals(d);
+    renderPendingOAuth(d);
+    renderApprovalAlert(d);
+  } catch {}
+}
+
 async function tick(){
   if (document.hidden) return;
   if (tickInFlight) { tickQueued = true; return; }
@@ -5621,6 +5735,9 @@ async function tick(){
     }
 
     document.getElementById('jailWarn').style.display = d.skipJail ? 'flex' : 'none';
+    const ignoreProblem = d.protectSecrets !== false && d.projectIgnore && d.projectIgnore.problem;
+    document.getElementById('ignoreWarn').style.display = ignoreProblem ? 'flex' : 'none';
+    document.getElementById('ignoreWarnText').textContent = ignoreProblem || '';
     const shellWarnEl = document.getElementById('shellWarn');
     if (shellWarnEl) shellWarnEl.style.display = !effDisableShell ? 'flex' : 'none';
     const secretsWarnEl = document.getElementById('secretsWarn');
@@ -5773,6 +5890,7 @@ async function tick(){
     renderConsole(d);
     renderSecurity(d);
     renderPendingOAuth(d);
+    renderApprovalAlert(d);
 
     // Background jobs
     const jobsCard = document.getElementById('jobsCard');
@@ -5883,18 +6001,18 @@ function stopDashboardEvents(){
 }
 
 function scheduleDashboardEventsReconnect(){
-  if (!dashboardSseActive || (typeof document !== 'undefined' && document.hidden)) return;
+  if (!dashboardSseActive) return;
   if (dashboardSseRetryTimer) return;
   const wait = dashboardSseBackoffMs;
   dashboardSseBackoffMs = Math.min(5000, Math.round(dashboardSseBackoffMs * 1.8));
   dashboardSseRetryTimer = setTimeout(() => {
     dashboardSseRetryTimer = null;
-    if (dashboardSseActive && !document.hidden) connectDashboardEvents();
+    if (dashboardSseActive) connectDashboardEvents();
   }, wait);
 }
 
 async function connectDashboardEvents(){
-  if (!dashboardSseActive || (typeof document !== 'undefined' && document.hidden)) return;
+  if (!dashboardSseActive) return;
   if (typeof fetch !== 'function' || typeof ReadableStream === 'undefined') return;
   if (dashboardSseAbort) {
     try { dashboardSseAbort.abort(); } catch {}
@@ -5930,6 +6048,10 @@ async function connectDashboardEvents(){
         for (const line of rawBlock.split('\n')) {
           if (line.startsWith('event:')) evName = line.slice(6).trim();
         }
+        if (document.hidden) {
+          if (evName === 'ready' || /"(approvals|oauth)"/.test(rawBlock)) checkApprovalsInBackground();
+          continue;
+        }
         if (evName === 'dirty') {
           tick();
           if (activeDrawerPoll && typeof activeDrawerPoll.poll === 'function') activeDrawerPoll.poll();
@@ -5944,7 +6066,7 @@ async function connectDashboardEvents(){
     if (statusEl) statusEl.textContent = 'SERVER DISCONNECTED';
   } finally {
     if (dashboardSseAbort === ac) dashboardSseAbort = null;
-    if (dashboardSseActive && !document.hidden) scheduleDashboardEventsReconnect();
+    if (dashboardSseActive && !ac.signal.aborted) scheduleDashboardEventsReconnect();
   }
 }
 
@@ -5955,11 +6077,31 @@ function startDashboardEvents(){
   connectDashboardEvents();
 }
 
+// Browsers allow about six connections per site, so of several hidden dashboards only
+// one keeps listening. The lock also keeps Chromium from freezing that tab.
+let releaseBackgroundListener = null;
+async function listenInBackground(){
+  if (!navigator.locks) return; // already connected: simply stay connected
+  stopDashboardEvents();
+  const gaveUp = new AbortController();
+  const shown = new Promise(resolve => {
+    releaseBackgroundListener = () => { resolve(); gaveUp.abort(); };
+  });
+  try {
+    await navigator.locks.request('easy-mcp-background-approvals', { signal: gaveUp.signal }, () => {
+      startDashboardEvents();
+      return shown;
+    });
+  } catch {} // aborted while queueing: the tab became visible again
+}
+
 if (typeof document !== 'undefined') {
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
-      stopDashboardEvents();
+      listenInBackground();
     } else {
+      if (releaseBackgroundListener) releaseBackgroundListener();
+      releaseBackgroundListener = null;
       tickClock();
       tick();
       startDashboardEvents();
@@ -5986,7 +6128,9 @@ if (typeof document !== 'undefined') {
 
   tick();
   tickClock();
-  startDashboardEvents();
+  renderDesktopAlertsToggle();
+  if (document.hidden) listenInBackground();
+  else startDashboardEvents();
   // Low-frequency safety poll (25s) catches passive time-based transitions (e.g. idle session expiry)
   setInterval(tick, 25000);
   setInterval(tickClock, 1000);
@@ -6019,6 +6163,7 @@ if (typeof module !== 'undefined' && module.exports) {
     renderStructuredArgs,
     renderToolResult,
     filterRecentCalls,
-    parsePresetCommand
+    parsePresetCommand,
+    pendingApprovalAlert
   };
 }

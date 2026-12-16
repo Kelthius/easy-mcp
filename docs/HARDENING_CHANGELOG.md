@@ -31,6 +31,18 @@ Branched from [`doc-shashank/easy-mcp@f95e763`](https://github.com/doc-shashank/
    - Restricted download redirects to trusted GitHub HTTPS hosts (`github.com`, `*.githubusercontent.com`).
    - Added `tar -tzf` archive inspection rejecting absolute paths, backslashes, drive letters, and `..` traversal before extracting with `--no-same-owner`.
    - Added optional explicit `EASY_MCP_CLOUDFLARED_VERSION` + `EASY_MCP_CLOUDFLARED_SHA256` pinning.
+10. **`.easy-mcpignore` Self-Disable Fix (`server/security.js`, `server/tools/core/file-write.js`, `server/tools/core/file-edit.js`, `server/tools/shared/fs-helpers.js`):**
+   - MCP file tools can no longer create, edit, move, or delete `.easy-mcpignore`. Previously a client with write access could empty the rules and then read the files they protected.
+11. **Complete Approval Window (`server/hardening.js`, `dashboard/`):**
+   - The approval window previously cut arguments at 600 characters without saying so. It now loads everything that will run through `/api/approvals/details`.
+12. **Interruptible Regex Search (`server/tools/shared/regex-matcher.js`, `server/tools/core/search.js`, `server/tools/shared/fs-helpers.js`):**
+   - Regexes run on a worker thread that is terminated on timeout, so one pattern can no longer freeze the server. Wildcard filters and `.gitignore` patterns no longer use regexes.
+13. **Byte-Preserving Edits (`server/tools/shared/fs-helpers.js`, `server/tools/core/file-edit.js`, `server/tools/core/file-write.js`):**
+   - ASCII edits to non-UTF-8 files keep every other byte, and undo restores the exact original. Edits or rewrites that would lose characters are refused.
+14. **`.easy-mcpignore` Fails Closed (`server/security.js`):**
+   - UTF-16 files and `[...]` classes now work. A file that is too large, unreadable, or contains an invalid rule blocks file access with a visible reason instead of protecting nothing.
+15. **Background Approval Alerts (`dashboard/app.js`):**
+   - A hidden dashboard tab keeps listening for approvals, changes its title, and can show a desktop notification.
 
 ---
 

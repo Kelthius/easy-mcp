@@ -77,7 +77,7 @@ Leave the server running; you will reuse this same instance through the next ste
 
 ## Step 2: Locking Down Sensitive Files with `.easy-mcpignore`
 
-Secret Guard ships with a built-in denylist. `.easy-mcpignore` extends it per-project — drop the file in your project root and rules hot-reload automatically (up to 200 patterns, `.gitignore`-style syntax).
+Secret Guard ships with a built-in denylist. `.easy-mcpignore` extends it per-project — drop the file in your project root and rules hot-reload automatically (up to 1,000 patterns, `.gitignore`-style syntax).
 
 Create `.easy-mcpignore` in `/path/to/your/project`:
 

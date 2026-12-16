@@ -17,6 +17,10 @@ const {
   pathExists
 } = require('../shared/fs-helpers');
 const { formatBytesShort, safePrefix } = require('../shared/output');
+const { withRegexMatcher } = require('../shared/regex-matcher');
+
+const REGEX_TIMEOUT_MS = 5000;
+const REGEX_TIMEOUT_TEXT = 'Search stopped: this regex took too long to match. Use a simpler regex or a plain-text query.';
 
   function execSearchProcess(bin, args, cwd, env, timeoutMs = 10000, killJob = null) {
     const terminateChild = (child) => {
@@ -377,6 +381,7 @@ const { formatBytesShort, safePrefix } = require('../shared/output');
         let anyTimedOut = false;
         let anyCappedBuf = false;
         let anySucceeded = false;
+        const undecided = []; // rows whose match/context status needs the regex
 
         for (const repoRoot of repoRoots) {
           const relFromRepo = path.relative(repoRoot, targetAbs || projectRoot).split(path.sep).join('/');
@@ -420,10 +425,11 @@ const { formatBytesShort, safePrefix } = require('../shared/output');
               continue;
             }
             if (isNoisySearchFile(rel) || !matchesFileFilter(rel)) continue;
+            const needsRegex = ctx > 0 && !!searchRe;
             const isMatch = ctx === 0
               ? true
-              : (searchRe
-                ? searchRe.test(lineText)
+              : (needsRegex
+                ? false
                 : (case_insensitive ? lineText.toLowerCase().includes(needle) : lineText.includes(needle)));
             let entry = fileMap.get(rel);
             if (!entry) {
@@ -431,7 +437,17 @@ const { formatBytesShort, safePrefix } = require('../shared/output');
               fileMap.set(rel, entry);
             }
             if (isMatch) entry.matchCount++;
-            entry.rows.push({ lineNum, text: lineText, isMatch });
+            const row = { lineNum, text: lineText, isMatch };
+            entry.rows.push(row);
+            if (needsRegex) undecided.push({ entry, row });
+          }
+        }
+        if (undecided.length) {
+          const hits = await withRegexMatcher(searchRe, REGEX_TIMEOUT_MS, match => match(undecided.map(u => u.row.text)));
+          if (!hits) throw new Error(REGEX_TIMEOUT_TEXT);
+          for (const i of hits) {
+            undecided[i].row.isMatch = true;
+            undecided[i].entry.matchCount++;
           }
         }
         if (anySucceeded && !(anyCappedBuf && fileMap.size === 0)) {
@@ -576,6 +592,7 @@ const tools = [
           if (/[*?]/.test(fp)) fileRe = globToRegExp(fp);
           else fileNeedle = fp.toLowerCase();
         }
+        deps.pathGuard.assertIgnoreRulesUsable();
         const base = deps.pathGuard.resolveInProject(p || '.');
         let baseStat;
         try {
@@ -617,36 +634,42 @@ const tools = [
         let skippedSecrets = 0;
         const SEARCH_DEADLINE_MS = Date.now() + 10000;
         let timedOut = false;
-        for (const f of files) {
-          if (Date.now() > SEARCH_DEADLINE_MS) { timedOut = true; break; }
-          const rel = deps.pathGuard.relOf(f);
-          if (protectSecrets && (isSensitiveRelPath(rel) || deps.pathGuard.isSensitivePath(f))) {
-            skippedSecrets++;
-            continue;
+        const scanFiles = async (matchRegex) => {
+          for (const f of files) {
+            if (Date.now() > SEARCH_DEADLINE_MS) { timedOut = true; break; }
+            const rel = deps.pathGuard.relOf(f);
+            if (protectSecrets && (isSensitiveRelPath(rel) || deps.pathGuard.isSensitivePath(f))) {
+              skippedSecrets++;
+              continue;
+            }
+            if (isDir && isNoisySearchFile(rel)) continue;
+            if (fileRe || fileNeedle) {
+              const name = path.basename(f);
+              const ok = fileRe ? (fileRe.test(rel) || fileRe.test(name)) : rel.toLowerCase().includes(fileNeedle);
+              if (!ok) continue;
+            }
+            let text;
+            try { text = await readTextFileAsync(f, 2 * 1024 * 1024); } catch { continue; }
+            if (!matchRegex && !(case_insensitive ? text.toLowerCase().includes(needle) : text.includes(needle))) continue;
+            const lines = text.replace(/\r\n/g, '\n').split('\n');
+            let matchedIdx = [];
+            if (matchRegex) {
+              matchedIdx = await matchRegex(lines);
+              if (!matchedIdx) { timedOut = true; break; }
+            } else {
+              for (let i = 0; i < lines.length; i++) {
+                if (case_insensitive ? lines[i].toLowerCase().includes(needle) : lines[i].includes(needle)) matchedIdx.push(i);
+              }
+            }
+            if (!matchedIdx.length) continue;
+            matchedEntries.push({ rel, lines, matchedIdx });
           }
-          if (isDir && isNoisySearchFile(rel)) continue;
-          if (fileRe || fileNeedle) {
-            const name = path.basename(f);
-            const ok = fileRe ? (fileRe.test(rel) || fileRe.test(name)) : rel.toLowerCase().includes(fileNeedle);
-            if (!ok) continue;
-          }
-          let text;
-          try { text = await readTextFileAsync(f, 2 * 1024 * 1024); } catch { continue; }
-          const quickHit = searchRe
-            ? searchRe.test(text)
-            : (case_insensitive ? text.toLowerCase().includes(needle) : text.includes(needle));
-          if (!quickHit) continue;
-          const lines = text.replace(/\r\n/g, '\n').split('\n');
-          const matchedIdx = [];
-          for (let i = 0; i < lines.length; i++) {
-            if (searchRe && lines[i].length > 10000) continue;
-            const lineHit = searchRe
-              ? searchRe.test(lines[i])
-              : (case_insensitive ? lines[i].toLowerCase().includes(needle) : lines[i].includes(needle));
-            if (lineHit) matchedIdx.push(i);
-          }
-          if (!matchedIdx.length) continue;
-          matchedEntries.push({ rel, lines, matchedIdx });
+        };
+        if (searchRe) {
+          await withRegexMatcher(searchRe, isDir ? 10000 : REGEX_TIMEOUT_MS, scanFiles);
+          if (timedOut && !matchedEntries.length) throw new Error(REGEX_TIMEOUT_TEXT);
+        } else {
+          await scanFiles(null);
         }
 
         const totalMatchingFiles = matchedEntries.length;

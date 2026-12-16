@@ -97,7 +97,7 @@ Out of the box, Easy MCP starts with restrictive defaults:
 
 ## Per-Project `.easy-mcpignore`
 
-Drop a `.easy-mcpignore` file in your project root to extend Secret Guard with project-specific patterns (`.gitignore`-style syntax, up to 200 rules, hot-reloaded automatically):
+Drop a `.easy-mcpignore` file in your project root to extend Secret Guard with project-specific patterns (`.gitignore`-style syntax, up to 1,000 rules, hot-reloaded automatically):
 
 ```gitignore
 # Protect cloud credentials, Terraform state, and local DBs

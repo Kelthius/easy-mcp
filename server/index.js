@@ -873,7 +873,8 @@ const pathGuard = createPathGuard({
   getProjectRoot: () => projectRoot,
   isSkipJail: () => SKIP_JAIL,
   isDisableShell: () => DISABLE_SHELL,
-  isProtectSecrets: () => PROTECT_SECRETS
+  isProtectSecrets: () => PROTECT_SECRETS,
+  onIgnoreProblem: (problem) => pushServerLog('error', 'server', `.easy-mcpignore cannot be applied: ${problem}. All file access is blocked until it is fixed.`)
 });
 
 const snapshots = createSnapshotStore({
@@ -2516,6 +2517,11 @@ const server = http.createServer(async (req, res) => {
       if (!ok) return sendJson(res, 404, { success: false, error: 'Ephemeral token not found' });
       pushServerLog('info', 'server', `Revoked ephemeral token ${body.id}`);
       return sendJson(res, 200, { success: true, id: body.id, tokens: ephemeralTokens.list() });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/approvals/details') {
+      const details = approvalGate.getDetails(url.searchParams.get('id'));
+      if (!details) return sendJson(res, 404, { success: false, error: 'Approval request not found or already resolved' });
+      return sendJson(res, 200, { success: true, ...details });
     }
     if (req.method === 'POST' && url.pathname === '/api/approvals/decide') {
       const { id, decision } = await readJsonBody(req);
