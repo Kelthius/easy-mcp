@@ -4,7 +4,7 @@
 node easy-mcp.js [project-folder] [options]
 ```
 
-If `[project-folder]` is omitted, Easy MCP serves the current working directory.
+If `[project-folder]` is omitted, Easy MCP serves the current working directory. `--help` lists the main options. An unknown or misspelled option stops the start.
 
 ---
 

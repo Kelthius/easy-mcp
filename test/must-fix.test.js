@@ -10,11 +10,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const net = require('net');
-const { spawn } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 
 const { createPathGuard } = require('../server/security');
 const { createApprovalGate, describeArguments } = require('../server/hardening');
-const { globToRegExp } = require('../server/tools/shared/fs-helpers');
+const { globToRegExp, extractFileOutline } = require('../server/tools/shared/fs-helpers');
 const ui = require('../dashboard/app.js');
 
 function tmpDir(t) {
@@ -263,6 +263,38 @@ test('ignore file: rules that cannot be trusted block access and say why', (t) =
     assert.equal(g.blocked('private/a.txt'), true, name);
   }
   assert.equal(guardFor(t, null).blocked('public.txt'), false, 'no file means no rules');
+});
+
+test('hostile rules, outlines and argument lists stay cheap', (t) => {
+  const t0 = Date.now();
+  const g = guardFor(t, '*a'.repeat(12) + '*b\n' + '**/a/'.repeat(8) + 'z\n');
+  assert.equal(g.blocked('a'.repeat(200)), false);
+  assert.equal(g.blocked('a/'.repeat(60) + 'x'), false);
+  extractFileOutline('async '.repeat(100000), 'x.cs');
+  const { sections } = describeArguments({ edits: Array.from({ length: 100000 }, (_, i) => i) }, s => s);
+  assert.ok(sections.length < 600);
+  assert.match(sections[0].text, /99999/, 'still complete');
+  assert.ok(Date.now() - t0 < 3000, `${Date.now() - t0} ms`);
+  assert.match(guardFor(t, 'a**b\n').guard.getProjectIgnoreSummary().problem, /stand alone/);
+});
+
+test('misspelled options stop the start, and --help explains', () => {
+  for (const entry of ['easy-mcp.js', 'server.js']) {
+    const run = (...a) => spawnSync(process.execPath, [path.join(__dirname, '..', entry), ...a], { encoding: 'utf8', timeout: 15000 });
+    const typo = run('--no-tunnel', '--confirm-write');
+    assert.equal(typo.status, 2);
+    assert.match(typo.stderr, /Unknown option: --confirm-write\n/);
+    assert.equal(run('--port', '--read-only').status, 2);
+    const help = run('--help');
+    assert.equal(help.status, 0);
+    assert.match(help.stdout, /--no-tunnel/);
+  }
+});
+
+test('Windows: the user SID is found even with Git tools first on PATH', { skip: process.platform !== 'win32' }, () => {
+  const script = `console.log(require(${JSON.stringify(path.join(__dirname, '..', 'server', 'security.js'))}).getWin32CurrentUserSid())`;
+  const res = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: { SystemRoot: process.env.SystemRoot, PATH: 'C:\\Program Files\\Git\\usr\\bin' } });
+  assert.match(res.stdout, /^S-1-/);
 });
 
 // --- 5. Background alerts --------------------------------------------------

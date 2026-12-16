@@ -2,6 +2,10 @@
 
 const fs = require('fs');
 const path = require('path');
+const { wildcardMatch, matchName } = require('./wildcard');
+
+// Full paths: Git Bash puts its own, incompatible whoami first on PATH.
+const system32 = (exe) => path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', exe);
 const net = require('net');
 const crypto = require('crypto');
 const { spawnSync } = require('child_process');
@@ -15,7 +19,7 @@ function getWin32CurrentUserSid() {
   if (process.platform !== 'win32') return null;
   if (_cachedWin32Sid !== undefined) return _cachedWin32Sid;
   try {
-    const r = spawnSync('whoami', ['/user', '/fo', 'csv', '/nh'], {
+    const r = spawnSync(system32('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 4000
@@ -46,7 +50,7 @@ function tightenWin32Acl(targetPath, { isDir = false, onWarn = null } = {}) {
   }
   const grantSpec = isDir ? `*${sid}:(OI)(CI)F` : `*${sid}:F`;
   try {
-    const r = spawnSync('icacls', [String(targetPath), '/inheritance:r', '/grant:r', grantSpec], {
+    const r = spawnSync(system32('icacls.exe'), [String(targetPath), '/inheritance:r', '/grant:r', grantSpec], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 5000
@@ -249,11 +253,10 @@ const POSIX_CLASSES = {
 };
 
 /**
- * Translates a `[...]` class starting at raw[i]. The literal text is accepted as well,
- * so folders really named like `[slug]` (Next.js routes) are protected too.
+ * Parses a `[...]` class starting at raw[i] into a one-character test.
  * Returns null when the bracket never closes, which makes it an ordinary character.
  */
-function ignoreClassToRegExp(raw, i) {
+function parseIgnoreClass(raw, i) {
   let j = i + 1;
   const negated = raw[j] === '!' || raw[j] === '^';
   if (negated) j++;
@@ -261,7 +264,6 @@ function ignoreClassToRegExp(raw, i) {
   let body = '';
   for (; j < raw.length; j++) {
     const ch = raw[j];
-    if (ch === '/') return null;
     if (ch === ']' && j > start) break;
     const posix = ch === '[' && /^\[:([a-z]+):\]/.exec(raw.slice(j));
     if (posix) {
@@ -273,52 +275,59 @@ function ignoreClassToRegExp(raw, i) {
     }
   }
   if (j >= raw.length) return null;
-  const literal = raw.slice(i, j + 1).replace(/[.+*?^${}()|[\]\\]/g, '\\$&');
-  return { source: `(?:${literal}|(?!/)[${negated ? '^' : ''}${body}])`, end: j };
+  return { test: new RegExp(`^[${negated ? '^' : ''}${body}]$`, 'i'), end: j };
 }
 
-function ignorePatternToRegExp(pattern) {
-  let raw = String(pattern || '').trim().replace(/\\/g, '/');
-  if (!raw || raw.startsWith('#')) return null;
-  const dirOnly = raw.endsWith('/');
-  if (dirOnly) raw = raw.replace(/\/+$/, '');
-  const anchored = raw.startsWith('/');
-  if (anchored) raw = raw.replace(/^\/+/, '');
-  if (!raw) return null;
-
-  const hasSlash = raw.includes('/');
-  let reStr = '';
-  for (let i = 0; i < raw.length; i++) {
-    const ch = raw[i];
-    if (ch === '*') {
-      if (raw[i + 1] === '*') {
-        if (raw[i + 2] === '/') {
-          reStr += '(?:.+/)?';
-          i += 2;
-        } else {
-          reStr += '.*';
-          i += 1;
-        }
-      } else {
-        reStr += '[^/]*';
-      }
-    } else if (ch === '?') {
-      reStr += '[^/]';
+/**
+ * Compiles one path segment of a rule. A segment containing `[...]` also matches its
+ * literal text, so folders really named `[slug]` (Next.js routes) are protected too.
+ */
+function compileIgnoreSegment(segment) {
+  const tokens = [];
+  let hasClass = false;
+  for (let i = 0; i < segment.length; i++) {
+    const cls = segment[i] === '[' ? parseIgnoreClass(segment, i) : null;
+    if (cls) {
+      tokens.push(cls.test);
+      hasClass = true;
+      i = cls.end;
     } else {
-      const cls = ch === '[' ? ignoreClassToRegExp(raw, i) : null;
-      if (cls) {
-        reStr += cls.source;
-        i = cls.end;
-        continue;
-      }
-      reStr += ch.replace(/[.+^${}()|[\]\\]/g, '\\$&');
+      tokens.push(segment[i].toLowerCase());
     }
   }
-  const suffix = dirOnly ? '(?:/.*)?$' : '(?:/.*)?$';
-  const full = (anchored || hasSlash)
-    ? `^${reStr}${suffix}`
-    : `(?:^|/)${reStr}${suffix}`;
-  return { raw: pattern.trim(), regex: new RegExp(full, 'i') };
+  const literal = segment.toLowerCase();
+  if (!hasClass) return (name) => matchName(literal, name);
+  return (name) => matchName(literal, name) ||
+    wildcardMatch(tokens, name, t => t === '*', (t, ch) => t === '?' || (typeof t === 'string' ? t === ch : t.test(ch)));
+}
+
+const ANY_DEPTH = Symbol('**');
+
+function compileIgnorePattern(pattern) {
+  let raw = String(pattern || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!raw || raw.startsWith('#')) return null;
+  const anchored = raw.startsWith('/');
+  raw = raw.replace(/^\/+/, '');
+  if (!raw) return null;
+
+  const segments = [];
+  if (!anchored && !raw.includes('/')) segments.push(ANY_DEPTH);
+  for (const segment of raw.split('/')) {
+    if (segment === '**') {
+      segments.push(ANY_DEPTH);
+    } else if (segment.includes('**')) {
+      throw new Error('"**" must stand alone between slashes, as in a/**/b');
+    } else {
+      segments.push(compileIgnoreSegment(segment));
+    }
+  }
+  // `dir/**` protects what is inside dir, not an unrelated file called dir.
+  if (segments[segments.length - 1] === ANY_DEPTH) segments[segments.length - 1] = () => true;
+  segments.push(ANY_DEPTH); // everything below a match is protected as well
+  return {
+    raw: pattern.trim(),
+    matches: (parts) => wildcardMatch(segments, parts, s => s === ANY_DEPTH, (s, part) => s(part))
+  };
 }
 
 /** Throws when a rule cannot be honoured: a guard must never drop one silently. */
@@ -329,7 +338,7 @@ function parseIgnorePatterns(text) {
     const trimmed = lines[i].trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
     let compiled;
-    try { compiled = ignorePatternToRegExp(trimmed); }
+    try { compiled = compileIgnorePattern(trimmed); }
     catch (err) { throw new Error(`line ${i + 1} ("${trimmed.slice(0, 80)}") is not a valid rule (${err.message.split(': ').pop()})`); }
     if (compiled) rules.push(compiled);
     if (rules.length > MAX_IGNORE_RULES) throw new Error(`it has more than ${MAX_IGNORE_RULES} rules`);
@@ -350,12 +359,8 @@ function decodeIgnoreFile(buf) {
 
 function matchIgnoreRules(relPosix, rules) {
   if (!rules || !rules.length) return false;
-  const norm = normalizeSecretSegments(relPosix).join('/');
-  if (!norm) return false;
-  for (const r of rules) {
-    if (r.regex.test(norm)) return true;
-  }
-  return false;
+  const parts = normalizeSecretSegments(relPosix).join('/').toLowerCase().split('/').filter(Boolean);
+  return parts.length > 0 && rules.some(r => r.matches(parts));
 }
 
 function createPathGuard({ getProjectRoot, isSkipJail, isDisableShell, isProtectSecrets, onIgnoreProblem = null }) {

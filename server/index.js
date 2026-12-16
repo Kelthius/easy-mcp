@@ -212,6 +212,7 @@ console.error = (...parts) => { origConsoleError(...parts); pushServerLog('error
 // Config, CLI flags, keystore & runtime settings
 // ---------------------------------------------------------------------------
 const args = process.argv.slice(2);
+require('./cli-options').checkCliOptions(args);
 const VALUE_FLAGS = new Set(['--port', '--token', '--tunnel-idle-minutes']);
 function argValue(name, fallback) {
   const i = args.indexOf(name);

@@ -36,6 +36,10 @@ This hardened fork keeps upstream's zero-dependency Node.js architecture and 39-
 
 ---
 
+> **Several AI plans?** `node delegate.js quota` shows what is left, and `node delegate.js run "task"` hands work to another plan. See the [Delegation Guide](docs/DELEGATION.md).
+
+---
+
 ## Client Compatibility Matrix
 
 | Client | Auth method | Recommended link mode |
@@ -46,6 +50,8 @@ This hardened fork keeps upstream's zero-dependency Node.js architecture and 39-
 | **Antigravity** | Scoped ephemeral token (`Authorization: Bearer`) | Local loopback (`--no-tunnel`) or tunnel when remote |
 | **Gemini CLI** | Scoped ephemeral token (`Authorization: Bearer`) | Local loopback (`http://127.0.0.1:9494/mcp`) |
 | **Cursor** | Scoped ephemeral token (`Authorization: Bearer`) | Local loopback or tunnel (`mcpServers` JSON in Tutorial Step 3) |
+
+Web apps limit custom MCP servers by plan, country, or account type: see [which plans allow it](docs/DELEGATION.md#1-check-that-the-plan-allows-it).
 
 See [docs/TUTORIAL.md](docs/TUTORIAL.md) Step 3 for concrete per-client setup, including the OAuth verification-code flow and ready-to-paste JSON snippets.
 
@@ -128,6 +134,7 @@ When running Easy MCP, the **only** possible outbound network connections are:
 | Document | Contents |
 |---|---|
 | [docs/TUTORIAL.md](docs/TUTORIAL.md) | Complete hands-on tutorial: install, local-only run, `.easy-mcpignore`, all client setups, approval gate, safe testing, production hygiene, troubleshooting |
+| [docs/DELEGATION.md](docs/DELEGATION.md) | Hand tasks to your other AI plans (Gemini, Codex, Claude) with `delegate.js`, a ready-made skill, or a web chat |
 | [docs/SECURITY.md](docs/SECURITY.md) | Complete threat model, auth flows, defense-in-depth architecture, and egress audit |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | System diagram, request lifecycle, module map, and `~/.easy-mcp/` storage model |
 | [docs/CLI_OPTIONS.md](docs/CLI_OPTIONS.md) | Complete CLI flags and environment variables reference |
@@ -145,7 +152,7 @@ When running Easy MCP, the **only** possible outbound network connections are:
 node --test --test-concurrency=2 test/*.test.js
 ```
 
-All security hardening features are covered by [test/hardening.test.js](test/hardening.test.js) alongside the full upstream regression suite.
+Security hardening is covered by [test/hardening.test.js](test/hardening.test.js) and [test/must-fix.test.js](test/must-fix.test.js), delegation by [test/delegate.test.js](test/delegate.test.js), alongside the full upstream regression suite.
 
 ---
 

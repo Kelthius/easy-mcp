@@ -134,7 +134,7 @@ Easy MCP supports three credential styles. Pick per client:
    node easy-mcp.js /path/to/your/project --tunnel-idle-minutes 60
    ```
 2. In the dashboard connection panel, copy the **URL Only · OAuth 2.1** link (`https://<your-tunnel-host>/mcp` — no token in the URL).
-3. In your AI client's custom MCP connector settings, paste that URL and connect.
+3. In your AI client's custom MCP connector settings, paste that URL and connect. Not every plan has this setting; see [which plans allow it](DELEGATION.md#1-check-that-the-plan-allows-it).
 4. The client opens an OAuth consent page showing a **6-character verification code** (formatted like `ABC-234`). A matching approval popup appears in your local dashboard — codes must match exactly.
 5. Click **Yes — Approve Access** in the dashboard. The client receives scoped tokens (access tokens expire in 24 h and auto-renew; refresh tokens persist until you revoke them).
 
@@ -181,13 +181,13 @@ For a one-off read-only review, do not hand out your permanent master token:
 }
 ```
 
-**Antigravity / local-first clients** (same shape; for a loopback-only connection skip the tunnel entirely):
+**Antigravity** (`~/.gemini/config/mcp_config.json`, or `.agents/mcp_config.json` in a project; for a loopback-only connection skip the tunnel entirely):
 
 ```json
 {
   "mcpServers": {
     "easy-mcp": {
-      "url": "http://127.0.0.1:9494/mcp",
+      "serverUrl": "http://127.0.0.1:9494/mcp",
       "headers": { "Authorization": "Bearer emcp_et_REPLACE_ME" }
     }
   }
@@ -210,7 +210,7 @@ node easy-mcp.js /path/to/your/project --confirm-writes
 
 ### Walk through an approval
 
-1. Ask the AI to edit a file. The call pauses; the dashboard shows a **Confirm Sensitive Tool Call?** overlay with the tool name, summary, and a redacted argument preview.
+1. Ask the AI to edit a file. The call pauses; the dashboard shows a **Confirm Sensitive Tool Call?** overlay with the tool name, summary, and everything that will run. Known secrets are masked.
 2. **Approve Once** — this single call proceeds. Nothing is remembered; the next sensitive call pauses again.
 3. **Deny** — the call is rejected with `Denied by user in Easy MCP dashboard` and recorded in the feed.
 4. If nobody responds within **120 seconds**, the call times out and is denied automatically.
@@ -259,7 +259,7 @@ Presets are fixed argv arrays executed with `shell: false` — no shell operator
 
 ## Step 6: Production Hygiene (`--tunnel-idle-minutes 60 --audit-log`)
 
-For a tunneled session you intend to leave unattended:
+For a tunneled session that stays open for a long time:
 
 ```bash
 node easy-mcp.js /path/to/your/project --tunnel-idle-minutes 60 --confirm-writes --audit-log
@@ -280,7 +280,7 @@ Inspect it with:
 tail -n 20 ~/.easy-mcp/audit.jsonl
 ```
 
-> Combine with Step 2 (`.easy-mcpignore`) and Step 4 (`--confirm-writes`) for a genuinely unattended-safe posture.
+> With `--confirm-writes`, changes are denied after 2 minutes when nobody is there to approve them. Reading continues, so combine it with Step 2 (`.easy-mcpignore`). To let the AI make changes while you are away, you must turn the approval gate off and rely on Undo and Git.
 
 ---
 
@@ -340,6 +340,7 @@ Both variables must be set together. A checksum mismatch aborts the download —
 
 ## Next Steps
 
+- [docs/DELEGATION.md](DELEGATION.md) — hand tasks to another AI plan to save quota.
 - [README.md](../README.md) — overview, client compatibility matrix, and hardening comparison.
 - [docs/TOOLS.md](TOOLS.md) — all 39 tools, scopes, and safety boundaries.
 - [docs/PROFILES.md](PROFILES.md) — ecosystem profiles and the CLI Sandbox.

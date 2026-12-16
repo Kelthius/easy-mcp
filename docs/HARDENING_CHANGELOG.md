@@ -43,6 +43,12 @@ Branched from [`doc-shashank/easy-mcp@f95e763`](https://github.com/doc-shashank/
    - UTF-16 files and `[...]` classes now work. A file that is too large, unreadable, or contains an invalid rule blocks file access with a visible reason instead of protecting nothing.
 15. **Background Approval Alerts (`dashboard/app.js`):**
    - A hidden dashboard tab keeps listening for approvals, changes its title, and can show a desktop notification.
+16. **Bounded Rule Matching (`server/wildcard.js`, `server/security.js`, `server/hardening.js`):**
+   - `.easy-mcpignore` patterns, code outlines, and approval windows can no longer freeze the server or dashboard on hostile input. `a**b` inside one folder name is now reported as an invalid rule; write `a/**/b`.
+17. **Misspelled Options Stop the Start (`server/cli-options.js`):**
+   - Unknown options were ignored, so `--confirm-write` started a public server without the approval gate. They now stop with an error, and `--help` works.
+18. **File Permissions From Git Bash (`server/security.js`):**
+   - On Windows, the private-file permissions were skipped when the server was started from Git Bash. `whoami` and `icacls` now run from System32.
 
 ---
 
@@ -60,3 +66,5 @@ Branched from [`doc-shashank/easy-mcp@f95e763`](https://github.com/doc-shashank/
    - Optional `--audit-log` appending redacted JSONL call entries to `~/.easy-mcp/audit.jsonl` with 5 MB auto-rotation and `0600`/Win32 SID ACLs.
 6. **Cross-Platform CI & Hardening Test Suite (`.github/workflows/ci.yml`, `test/hardening.test.js`):**
    - Added GitHub Actions CI matrix (Ubuntu, macOS, Windows × Node 18/20/22) and comprehensive unit + live-server tests covering every security fix and feature above.
+7. **Delegation (`delegate.js`, `skills/delegate/`, `docs/DELEGATION.md`):**
+   - Hands a task to another AI plan through its official CLI, or prepares it for a web chat connected through Easy MCP.

@@ -254,7 +254,8 @@ function describeArguments(args, redact) {
   };
   const walk = (name, value, depth) => {
     const nested = value && typeof value === 'object' && Object.keys(value).length > 0;
-    if (!nested || depth >= 6 || sections.length >= MAX_SECTIONS) return add(name, value);
+    // Very long lists stay complete, but as one block instead of thousands of headings.
+    if (!nested || depth >= 6 || sections.length + Object.keys(value).length > MAX_SECTIONS) return add(name, value);
     for (const key of Object.keys(value)) {
       walk(Array.isArray(value) ? `${name}[${key}]` : (name ? `${name}.${key}` : key), value[key], depth + 1);
     }

@@ -84,6 +84,7 @@ function checkForUpdate() {
 }
 
 const args = process.argv.slice(2);
+require('./server/cli-options').checkCliOptions(args);
 const VALUE_FLAGS = new Set(['--port', '--token', '--tunnel-idle-minutes']);
 function argValue(name, fallback) {
   const i = args.indexOf(name);
